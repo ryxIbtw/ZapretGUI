@@ -28,14 +28,15 @@ function Check($name, $cond) {
 $PR = T 'PickResult'
 function NewPick($name, $ok, $ping, $speed) { $r = [Activator]::CreateInstance($PR); $r.Name = $name; $r.Mode = 'std'; $r.Ok = $ok; $r.Total = 36; $r.PingOk = $ping; $r.SpeedKBps = $speed; $r }
 $lt = [System.Collections.Generic.List``1].MakeGenericType($PR)
+$Rank1 = $PR.GetMethod('Rank', [type[]]@([System.Collections.Generic.IEnumerable``1].MakeGenericType($PR)))
 $list = [Activator]::CreateInstance($lt)
 $list.Add((NewPick 'slow' 36 16 300)); $list.Add((NewPick 'fast' 36 16 2400)); $list.Add((NewPick 'worse' 35 16 9000)); $list.Add((NewPick 'fewping' 36 15 9000))
-$ranked = $PR.GetMethod('Rank', $BF).Invoke($null, [object[]]@(,$list))
+$ranked = $Rank1.Invoke($null, [object[]]@(,$list))
 Check 'при равенстве первой идёт самая быстрая' ($ranked[0].Name -eq 'fast' -and $ranked[1].Name -eq 'slow')
 Check 'больше пингов важнее скорости' ($ranked[2].Name -eq 'fewping')
 $list2 = [Activator]::CreateInstance($lt)
 $list2.Add((NewPick 'first' 36 16 400)); $list2.Add((NewPick 'zero' 36 16 0)); $list2.Add((NewPick 'close' 36 16 450)); $list2.Add((NewPick 'much' 36 16 900))
-$r2 = $PR.GetMethod('Rank', $BF).Invoke($null, [object[]]@(,$list2))
+$r2 = $Rank1.Invoke($null, [object[]]@(,$list2))
 Check "близкая скорость — порядок списка, неудачный замер — в конце равных ($(($r2 | % Name) -join ', '))" (($r2 | % Name) -join ',' -eq 'much,first,close,zero')
 
 # ---------- перепроверка и сервер видео ----------
@@ -51,6 +52,15 @@ $back = $S2.GetMethod('LoadCached', $BF).Invoke($null, @([DateTime]::Today.AddDa
 Check "в статистике сохраняется, какой адрес не ответил ($($back[$back.Count-1].Fails))" ($back[$back.Count-1].Fails -eq 'i.ytimg.com~')
 $S2.GetField('PathOverride', $BF).SetValue($null, (Join-Path $tmp 'stats-none.tsv')); $S2.GetField('Enabled', $BF).SetValue($null, $false)
 Check 'меньше успешных — ниже всех' ($ranked[3].Name -eq 'worse')
+$RankP = $PR.GetMethod('Rank', [type[]]@([System.Collections.Generic.IEnumerable``1].MakeGenericType($PR), [string]))
+$l3 = [Activator]::CreateInstance($lt); $l3.Add((NewPick 'A' 35 16 900)); $l3.Add((NewPick 'mine' 35 16 100)); $l3.Add((NewPick 'C' 34 16 9000))
+$r3 = $RankP.Invoke($null, @($l3, 'mine'))
+Check "текущая стратегия среди лучших — остаётся первой ($(($r3 | % Name) -join ', '))" ($r3[0].Name -eq 'mine' -and $r3[1].Name -eq 'A')
+$r4 = $RankP.Invoke($null, @($l3, 'C'))
+Check 'текущая хуже лучшей — первой не ставится' ($r4[0].Name -eq 'A')
+$l5 = [Activator]::CreateInstance($lt); $l5.Add((NewPick 'A' 36 16 500)); $l5.Add((NewPick 'mine' 36 15 535))
+$r5 = $RankP.Invoke($null, @($l5, 'mine'))
+Check 'один пропавший пинг не мешает текущей остаться первой' ($r5[0].Name -eq 'mine')
 Check '«наравне» определяется без учёта скорости' ($ranked[1].SameScore($ranked[0]) -and -not $ranked[2].SameScore($ranked[0]))
 
 # ---------- статистика ----------
@@ -223,6 +233,75 @@ $ini.SetSecurityDescriptorSddlForm('O:BAG:SYD:PAI(A;OICI;FA;;;BA)(A;OICI;FA;;;SY
 Check 'запись «только для вложенных» тоже считается опасной' ($FA.GetMethod('OthersWho', $BF).Invoke($null, @($ini)) -ne $null)
 $pf = $FA.GetMethod('WritableBy', $BF).Invoke($null, @([string]$env:ProgramFiles))
 Check "Program Files не считается доступной для записи" ($pf -eq $null)
+
+# ---------- zapret 2.x (winws2, lua, YouTube WS) и старый 1.x ----------
+"zapret 2"
+$u8 = New-Object Text.UTF8Encoding $false
+function MakeZapret($name, $exe, $serviceBat, $strategies) {
+    $d = Join-Path $tmp $name
+    New-Item -ItemType Directory -Force (Join-Path $d 'bin'), (Join-Path $d 'lists'), (Join-Path $d 'utils'), (Join-Path $d 'lua') | Out-Null
+    [IO.File]::WriteAllBytes((Join-Path $d "bin\$exe"), [byte[]](77, 90))
+    [IO.File]::WriteAllText((Join-Path $d 'service.bat'), $serviceBat, $u8)
+    foreach ($k in $strategies.Keys) { [IO.File]::WriteAllText((Join-Path $d "$k.bat"), $strategies[$k], $u8) }
+    $d
+}
+# как в zapret 2.0.0: пустые строки внутри команды, %LUA%, %YoutubeWSOptions%, %YoutubeWSProfile%
+$v2bat = "@echo off`r`nchcp 65001 > nul`r`ncall service.bat load_youtube_ws`r`n`r`nset `"BIN=%~dp0bin\`"`r`nset `"LUA=%~dp0lua\`"`r`ncd /d %BIN%`r`n`r`n" +
+    "start `"zapret: %~n0`" /min `"%BIN%winws2.exe`" --wf-tcp-out=80,443,%GameFilterTCP% %YoutubeWSOptions% ^`r`n`r`n" +
+    "--lua-init=@`"%LUA%zapret-lib.lua`" ^`r`n`r`n%YoutubeWSProfile% ^`r`n--name=`"Youtube`" ^`r`n--hostlist=`"%LISTS%list-google.txt`" ^`r`n--new ^`r`n`r`n" +
+    "--name=`"GameFilter UDP`" ^`r`n--filter-udp=%GameFilterUDP% ^`r`n--lua-desync=fake:blob=ACTIVE_GAME:repeats=12:payload=all`r`n"
+$v2svc = "@echo off`r`nset `"LOCAL_VERSION=2.0.0`"`r`n:youtube_ws_status`r`n" +
+    "call :youtube_ws_mode disabled`r`n" +
+    "call :youtube_ws_mode ws-fake `"--lua-desync=fake:blob=gz:repeats=5`" `"--blob=gz:0x00000000`"`r`n" +
+    "call :youtube_ws_mode ws-disorder `"--lua-desync=multidisorder:pos=1,midsld-1:ip_id=zero`"`r`n" +
+    "set `"YoutubeWSOptions=--wf-tcp-empty=1 --lua-init=@`"..\lua\wssize-retry.lua`"`"`r`n" +
+    "if defined YoutubeWSExtra set `"YoutubeWSOptions=%YoutubeWSOptions% %YoutubeWSExtra%`"`r`n" +
+    "set `"YoutubeWSProfile=--name=GooglevideoWS --hostlist-domains=googlevideo.com %YoutubeWSActions% --new`"`r`n" +
+    ":youtube_ws_mode`r`n"
+$d2 = MakeZapret 'z2' 'winws2.exe' $v2svc @{ 'general (ALT)' = $v2bat }
+$ZT = T 'Zapret'
+$BA = $ZT.GetMethod('BuildArgs', [type[]]@([string], [string].MakeByRefType()))
+function Parse($dir, $strat) { $zo = [Activator]::CreateInstance($ZT, @([string]$dir)); $a = [object[]]@($strat, $null); $r = $BA.Invoke($zo, $a); @($r, $a[1], $zo) }
+$p = Parse $d2 'general (ALT)'
+Check "zapret 2: запускается winws2.exe ($($p[1]))" ($p[1] -eq 'winws2.exe' -and $p[2].IsV2)
+Check 'zapret 2: пустые строки внутри команды не обрывают её' ($p[0] -match 'GameFilter UDP' -and $p[0] -match 'ACTIVE_GAME')
+Check 'zapret 2: %LUA% — полный путь к папке lua' ($p[0] -like "*--lua-init=@`"$d2\lua\zapret-lib.lua`"*")
+Check 'zapret 2: не осталось неподставленных %переменных%' ($p[0] -notmatch '%[A-Za-z_~]')
+Check 'YouTube WS: без файла — ws-disorder, как у Flowseal' ($p[2].YoutubeWsMode -eq 'ws-disorder' -and $p[0] -match '--name=GooglevideoWS' -and $p[0] -match 'multidisorder:pos=1,midsld-1')
+Check 'YouTube WS: пути к lua в настройках — полные' ($p[0] -like "*--lua-init=@`"$d2\lua\wssize-retry.lua`"*" -and $p[0] -notmatch '\.\.\\lua')
+Check "YouTube WS: режимы из service.bat ($(($p[2].YoutubeWsModes() | % Name) -join ','))" ((($p[2].YoutubeWsModes() | % Name) -join ',') -eq 'disabled,ws-fake,ws-disorder')
+[IO.File]::WriteAllText((Join-Path $d2 'utils\youtube_ws.enabled'), "mode=ws-fake`r`n", $u8)
+$p = Parse $d2 'general (ALT)'
+Check 'YouTube WS: ws-fake добавляет свой --blob' ($p[0] -match '--blob=gz:0x00000000' -and $p[0] -match 'fake:blob=gz')
+[IO.File]::WriteAllText((Join-Path $d2 'utils\youtube_ws.enabled'), "mode=disabled`r`n", $u8)
+$p = Parse $d2 'general (ALT)'
+Check 'YouTube WS: выключен — профиля нет' ($p[0] -notmatch 'GooglevideoWS' -and $p[0] -notmatch 'wssize')
+[IO.File]::WriteAllText((Join-Path $d2 'utils\youtube_ws.enabled'), "mode=something-new`r`n", $u8)
+Check 'YouTube WS: неизвестный режим — выключен, как у Flowseal' ((Parse $d2 'general (ALT)')[2].YoutubeWsMode -eq 'disabled')
+$p[2].YoutubeWsMode = 'ws-disorder'
+Check 'YouTube WS: запись режима в файл как у service.bat' ([IO.File]::ReadAllText((Join-Path $d2 'utils\youtube_ws.enabled')) -eq "mode=ws-disorder`r`n")
+
+# старый zapret 1.x по-прежнему работает
+$v1bat = "@echo off`r`nset `"BIN=%~dp0bin\`"`r`nstart `"zapret: %~n0`" /min `"%BIN%winws.exe`" --wf-tcp=80,443,%GameFilter% ^`r`n--filter-tcp=443 --hostlist=`"%LISTS%list-general.txt`" --dpi-desync=fake --new ^`r`n--filter-udp=443 --dpi-desync=fake`r`n"
+$d1 = MakeZapret 'z1' 'winws.exe' "@echo off`r`nset `"LOCAL_VERSION=1.10.4`"`r`n" @{ 'general' = $v1bat }
+$p = Parse $d1 'general'
+Check "zapret 1.x: запускается winws.exe ($($p[1]))" ($p[1] -eq 'winws.exe' -and -not $p[2].IsV2 -and -not $p[2].HasYoutubeWs)
+Check 'zapret 1.x: команда целиком, игровой фильтр подставлен' ($p[0] -match '--wf-tcp=80,443,12 ' -and $p[0] -match '--filter-udp=443 --dpi-desync=fake$')
+
+# обновление: формат, который программа не понимает, не ставится
+$CS = $ZT.GetMethod('CheckSupported', $BF)
+$ok2 = $true; try { $CS.Invoke($null, @([string]$d2)) | Out-Null } catch { $ok2 = $false }
+Check 'проверка релиза: zapret 2 подходит' $ok2
+$d3 = MakeZapret 'z3' 'winws3.exe' "@echo off`r`n" @{ 'general' = "@echo off`r`nstart `"`" `"%~dp0bin\winws3.exe`" --x`r`n" }
+$ok3 = $true; try { $CS.Invoke($null, @([string]$d3)) | Out-Null } catch { $ok3 = $false }
+Check 'проверка релиза: незнакомый формат — отказ' (-not $ok3)
+
+# IPSet и контрольная сумма релиза
+$LL = $ZT.GetMethod('LooksLikeIpList', $BF)
+Check 'список IPSet распознаётся (IPv4, IPv6, комментарии)' ($LL.Invoke($null, @("# list`n1.2.3.0/24`n5.6.7.8`n2a00:1450::/32`n")))
+Check 'страница ошибки — не список IPSet' (-not $LL.Invoke($null, @("<html><body>404</body></html>`n<p>x</p>")))
+$DS = $ZT.GetMethod('DigestSha256', $BF)
+Check 'digest из GitHub превращается в SHA256' ($DS.Invoke($null, @('sha256:D684DD566FF286A4C4FC5615E06455058859F01E98142E2853468A9509AC3D70')) -eq 'd684dd566ff286a4c4fc5615e06455058859f01e98142e2853468a9509ac3d70' -and $DS.Invoke($null, @('md5:abc')) -eq $null)
 
 # ---------- описание релиза ----------
 "Разное"

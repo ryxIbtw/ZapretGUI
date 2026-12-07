@@ -119,8 +119,8 @@ namespace ZapretGui
             hint.Text = L.T("Проверяю обновления…", "Checking for updates…");
             ThreadPool.QueueUserWorkItem(delegate
             {
-                string tag = null, url = null; Exception err = null;
-                try { tag = z.LatestRelease(out url); } catch (Exception ex) { err = ex; }
+                string tag = null, url = null, sha = null; Exception err = null;
+                try { tag = z.LatestRelease(out url, out sha); } catch (Exception ex) { err = ex; }
                 Post(() =>
                 {
                     hint.Text = "";
@@ -138,19 +138,32 @@ namespace ZapretGui
                     string name = selected;
                     bool asSvc = autostart;
                     expectRunning = false;
+                    List<string> moved = null;
                     RunOp(L.T("Обновление…", "Updating…"), true, () =>
                     {
                         z.StopAll(true);
-                        z.UpdateFrom(url);
+                        Exception fail = null;
+                        try { moved = z.UpdateFrom(url, sha); }
+                        catch (Exception ex) { fail = ex; }
                         if (wasActive)
                         {
+                            // и после неудачного обновления обход включается обратно (zapret в этом случае не изменился)
                             if (!File.Exists(Path.Combine(z.Root, name + ".bat"))) name = "general";
                             int pid = z.Start(name, asSvc);
                             Prefs.Set("RunPid", pid.ToString());
                             Prefs.Set("RunStrategy", name);
                         }
+                        if (fail != null) throw fail;
                     }, () =>
                     {
+                        if (moved != null && moved.Count > 0)
+                        {
+                            Journal.Add(L.T("Свои стратегии для старого zapret перенесены в old-strategies: ", "Own strategies for the old zapret moved to old-strategies: ") + string.Join(", ", moved));
+                            AskW.Show(this, L.T("Свои стратегии были написаны для старого zapret 1.x и в zapret 2 не запустятся:\n\n", "Your own strategies were made for the old zapret 1.x and won't run in zapret 2:\n\n") +
+                                string.Join("\n", moved.Select(s => "•  " + s)) +
+                                L.T("\n\nОни перенесены в папку old-strategies. Сделайте новые на основе стратегий zapret 2.", "\n\nThey were moved to the old-strategies folder. Make new ones based on zapret 2 strategies."),
+                                L.T("Обновление zapret", "zapret update"), MessageBoxButton.OK, MessageBoxImage.Information);
+                        }
                         newVersion = null;
                         strategies = z.Strategies();
                         if (!strategies.Contains(selected)) selected = strategies.Contains("general") ? "general" : (strategies.Count > 0 ? strategies[0] : "");

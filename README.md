@@ -5,22 +5,28 @@
 Минималистичный интерфейс для [zapret-discord-youtube](https://github.com/Flowseal/zapret-discord-youtube) от **Flowseal**.
 GUI by **ryxIbtw**.
 
+Работает с **zapret 2.0** (ядро zapret2, `winws2.exe`) и со старым zapret 1.x.
+
 **Сайт:** [ryxibtw.github.io/ZapretGUI](https://ryxibtw.github.io/ZapretGUI/) · **Скачать:** [ZapretGUI.exe](https://github.com/ryxIbtw/ZapretGUI/releases/latest/download/ZapretGUI.exe) · [Обсуждения](https://github.com/ryxIbtw/ZapretGUI/discussions)
 
 [English below](#english)
 
 ## Установка
 
-1. Скачайте и распакуйте [релиз zapret-discord-youtube](https://github.com/Flowseal/zapret-discord-youtube/releases/latest), например в `C:\zapret`.
-2. Положите `ZapretGUI.exe` в эту папку, рядом с `service.bat`.
-3. Запустите. Windows попросит права администратора: они нужны драйверу WinDivert.
+1. Скачайте `ZapretGUI.exe` и запустите. Windows попросит права администратора: они нужны драйверу WinDivert.
+2. Если zapret у вас ещё нет, выберите «Установить zapret»: программа скачает [релиз zapret-discord-youtube](https://github.com/Flowseal/zapret-discord-youtube/releases/latest) в выбранную папку (например, `C:\zapret`) и переедет туда же.
+3. Если zapret уже есть, выберите «У меня уже есть zapret» и укажите папку с `service.bat`.
 
 ## Возможности
 
 ![Тёмная и светлая тема](docs/screenshots.png)
 
+**Большое окно с меню слева**
+- Главная, Стратегии, Сайты и списки, Статистика, Диагностика, Журнал, Настройки, О программе — страницами во всё окно. Окно растягивается и запоминает размер.
+- На главной: кнопка, состояние, плашки, полоса «Сегодня», переключатели и «Последние события».
+
 **Главный экран — всё на одной панели**
-- Кнопка включает и выключает обход. `winws.exe` работает в фоне, консольных окон нет. Во время подбора вокруг кнопки заполняется кольцо прогресса.
+- Кнопка включает и выключает обход. `winws2.exe` (или `winws.exe` у zapret 1.x) работает в фоне, консольных окон нет. Во время подбора вокруг кнопки заполняется кольцо прогресса.
 - Рядом крупно и обычными словами написано, что происходит: «Обход работает», «YouTube не открывается» с подсказкой, что делать, «Нет интернета», «Обход выключен».
 - Плашки **YouTube** и **Discord** раз в минуту проверяют, открываются ли сайты, и показывают «3/3 · 124 мс». Цвет плашки: зелёный — работает, жёлтый — частично, красный — нет. Клик по плашке проверяет сразу.
 - Полоса **«Сегодня»** показывает, когда за день были сбои. Клик открывает статистику.
@@ -36,6 +42,7 @@ GUI by **ryxIbtw**.
 
   Лучшая — у которой больше всего успешных проверок, при равенстве больше ответов на пинг. В конце таблица от лучшей к худшей с кнопкой «Применить», колонка «История» с прошлыми подборами и отчёт в `utils\test results\` в формате Flowseal. Отменить можно кнопкой питания. Таблицу последнего подбора можно открыть через «Ещё».
 - **Автозапуск обхода с Windows** (служба), **игровой фильтр** с портами, **IPSet**.
+- **YouTube WS** (zapret 2.0): отдельный обход для серверов видео YouTube — помогает, когда сайт открывается, а видео не грузится. Режимы те же, что в `service.bat`.
 - **Ещё**: свои списки доменов и исключений, статистика, журнал событий, диагностика, классическое меню `service.bat`.
 - **Редактор списков**: свои домены, исключения и IP-исключения редактируются прямо в программе: добавить (можно сразу несколько, ссылки вида `https://site.com/...` сами превращаются в домен), удалить, поиск. Кириллические домены переводятся в нужный zapret вид (punycode). При желании список можно открыть в Блокноте.
 
@@ -43,7 +50,7 @@ GUI by **ryxIbtw**.
 
 **Когда обход сломался**
 - Уведомление из трея, когда YouTube или Discord перестали открываться (и когда снова заработали), красная точка на значке.
-- Если `winws.exe` не запустился, программа объясняет почему: нет прав, антивирус заблокировал драйвер, мешает другая программа, ошибка в стратегии.
+- Если `winws` не запустился, программа объясняет почему: нет прав, антивирус заблокировал драйвер, мешает другая программа, ошибка в стратегии или lua-скрипте.
 - **Автовосстановление** (по желанию): 5 минут не работает — программа сама пробует другие стратегии, сначала избранные.
 - После включения программа проверяет сайты и, если они не открылись, предлагает подбор. При запуске тихо проверяет конфликты и показывает найденное строкой на панели.
 
@@ -69,21 +76,21 @@ GUI by **ryxIbtw**.
 - Правый клик открывает меню: «Открыть», «Включить/Выключить», выбор стратегии, пауза, подбор, статистика, «Проверить сайт», «Выход».
 - При наведении на индикаторы **YouTube ● Discord ●** видно, какие адреса открылись, за сколько миллисекунд и когда была проверка.
 
-**Настройки** (шестерёнка)
+**Настройки**
 - Язык: русский или английский.
 - Настройки разбиты на группы «Основное», «Обход», «Обслуживание», у каждой строки свой значок.
 - **Оформление**: тема «Как в Windows» (переключается вместе с системой), тёмная, светлая, «Чёрная (AMOLED)» или «Тёплая светлая»; цвет акцента: авто (зелёный в тёмной теме, синий в светлой), зелёный, синий, фиолетовый, оранжевый или розовый; **масштаб интерфейса** 75–125%. На Windows 11 используется шрифт Segoe UI Variable.
 - Вопросы и предупреждения показываются в стиле программы, а не стандартными окнами Windows.
 - Запуск программы с Windows сразу в трей, через планировщик, без запроса UAC.
 - Крестик сворачивает в трей или закрывает программу.
-- **Сторож** (плитка на главном экране) перезапускает обход, если `winws.exe` упал (не больше 3 раз за 5 минут).
+- **Сторож** (плитка на главном экране) перезапускает обход, если `winws` упал (не больше 3 раз за 5 минут).
 - **Диагностика** проверяет BFE, прокси, VPN, AdGuard, Killer, Check Point, SmartByte, DNS, путь установки, драйвер, hosts и другие программы обхода. Найденные проблемы исправляются кнопкой, кэш Discord очищается в один клик.
 - **Fake-файлы** для Discord UDP и игрового фильтра.
 - **Обновления**: ZapretGUI обновляет сам себя из релизов этого репозитория (скачивает новый exe и перезапускается, обход при этом продолжает работать). Перед установкой сверяется контрольная сумма SHA256 из релиза. Там же включается проверка обновлений при запуске.
-- **Журнал событий**: когда обход включался и выключался, какая была стратегия, когда падал `winws.exe` и перезапускался сторожем, результаты подбора, обновления и ошибки. Кнопка «Копировать» копирует журнал вместе со сведениями о системе — удобно, когда просите помощи.
+- **Журнал событий**: когда обход включался и выключался, какая была стратегия, когда падал `winws` и перезапускался сторожем, результаты подбора, обновления и ошибки. Кнопка «Копировать» копирует журнал вместе со сведениями о системе — удобно, когда просите помощи.
 - **Резервная копия**: все настройки сохраняются в один `.zip` и загружаются обратно (свои списки, IPSet, игровой фильтр, fake-файлы, стратегия, тема, язык). Перед загрузкой текущие настройки автоматически сохраняются в `%APPDATA%\ZapretGUI\backups`.
 - **О программе**: версия, ссылки на zapret и этот репозиторий, лицензия и SHA256 запущенного файла.
-- **Обновление zapret в один клик**: программа скачивает релиз и заменяет файлы. Ваши списки, IPSet, игровой фильтр и fake-файлы сохраняются. Стратегии, которых нет в новой версии, не удаляются, а переносятся в папку `old-strategies\v<старая версия>`.
+- **Обновление zapret в один клик**: программа скачивает релиз, сверяет его контрольную сумму с GitHub и заменяет файлы. Ваши списки, IPSet, игровой фильтр, YouTube WS и fake-файлы сохраняются. Стратегии, которых нет в новой версии, не удаляются, а переносятся в папку `old-strategies\v<старая версия>`. Версию zapret, которую программа ещё не понимает, она не ставит.
 
 Настройки хранятся в тех же файлах, что использует `service.bat`, поэтому GUI и консольное меню можно использовать вперемешку.
 
@@ -120,9 +127,11 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 
 A minimal GUI for [zapret-discord-youtube](https://github.com/Flowseal/zapret-discord-youtube) by **Flowseal**. GUI by **ryxIbtw**.
 
-Put `ZapretGUI.exe` next to `service.bat` in your zapret folder and run it (administrator rights are required by WinDivert).
+Works with **zapret 2.0** (zapret2 core, `winws2.exe`) and the older zapret 1.x.
 
-Features: dashboard main screen with a plain-language status, one-button on/off with a progress ring, live YouTube/Discord availability cards, availability statistics by day/week/month and by strategy, customizable tiles, simple mode (just the button), "what's new in zapret" after updates, one-click GitHub issue reports, tray alerts and auto-recovery when sites stop opening, favorites and notes for strategies, quick/scheduled/background tests, site checker, own service cards, profiles, hotkey and --on/--off/--toggle, pause, portable mode, automatic strategy finder, Windows autostart (service), game filter, IPSet, watchdog, built-in diagnostics with one-click fixes, fake file switcher, one-click zapret update that keeps your lists and settings, built-in list editor, event log, settings backup/restore, self-update with SHA256 verification, tray mode, dark/light/AMOLED/warm themes with accent colors and 75–125% UI scale, Russian/English UI.
+Run `ZapretGUI.exe` (administrator rights are required by WinDivert). If you don't have zapret yet, the app downloads it to a folder you choose; otherwise point it to the folder with `service.bat`.
+
+Features: a resizable window with a sidebar (Home, Strategies, Sites and lists, Statistics, Diagnostics, Event log, Settings, About), YouTube WS mode for zapret 2, dashboard main screen with a plain-language status, one-button on/off with a progress ring, live YouTube/Discord availability cards, availability statistics by day/week/month and by strategy, customizable tiles, simple mode (just the button), "what's new in zapret" after updates, one-click GitHub issue reports, tray alerts and auto-recovery when sites stop opening, favorites and notes for strategies, quick/scheduled/background tests, site checker, own service cards, profiles, hotkey and --on/--off/--toggle, pause, portable mode, automatic strategy finder, Windows autostart (service), game filter, IPSet, watchdog, built-in diagnostics with one-click fixes, fake file switcher, one-click zapret update that keeps your lists and settings, built-in list editor, event log, settings backup/restore, self-update with SHA256 verification, tray mode, dark/light/AMOLED/warm themes with accent colors and 75–125% UI scale, Russian/English UI.
 
 Each release ships `ZapretGUI.exe.sha256`; compare it with `Get-FileHash ZapretGUI.exe` or the About window.
 

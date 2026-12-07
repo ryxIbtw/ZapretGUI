@@ -17,8 +17,9 @@ namespace ZapretGui
     {
         // ---------- Журнал, резервная копия, «О программе» ----------
 
-        void ShowJournal() { new JournalW(this, JournalHeader).ShowDialog(); }
-        void ShowStats() { new StatsW(this, Stats.Load).ShowDialog(); }
+        // в большом окне это страницы, в простом режиме — окна
+        void ShowJournal() { if (Full) { Navigate("journal"); return; } new JournalW(this, JournalHeader).ShowDialog(); }
+        void ShowStats() { if (Full) { Navigate("stats"); return; } new StatsW(this, Stats.Load).ShowDialog(); }
         void ShowReport() { new ReportW(this, JournalHeader).ShowDialog(); }
 
         // Сведения о системе в начале скопированного журнала.
@@ -44,7 +45,7 @@ namespace ZapretGui
                 L.T("  ·  сторож: ", "  ·  watchdog: ") + (WatchdogOn ? L.T("вкл", "on") : L.T("выкл", "off"));
         }
 
-        void ShowAbout() { new AboutW(this, z.LocalVersion).ShowDialog(); }
+        void ShowAbout() { if (Full) { Navigate("about"); return; } new AboutW(this, z.LocalVersion).ShowDialog(); }
 
         void ShowBackupMenu(FrameworkElement anchor)
         {
@@ -116,6 +117,7 @@ namespace ZapretGui
 
         void OpenDiag()
         {
+            if (Full) { Navigate("diag"); return; }
             new DiagW(this, z).ShowDialog();
             RefreshState();
         }
@@ -131,8 +133,15 @@ namespace ZapretGui
 
         void UpdateIpset()
         {
-            RunOp(L.T("Загрузка списка IPSet…", "Downloading IPSet list…"), false, z.UpdateIpset,
-                () => { Journal.Add(L.T("Список IPSet обновлён", "IPSet list updated")); Toast(L.T("Список IPSet обновлён", "IPSet list updated")); });
+            bool active = false;
+            RunOp(L.T("Загрузка списка IPSet…", "Downloading IPSet list…"), false, () => { active = z.UpdateIpset(); },
+                () =>
+                {
+                    string msg = active ? L.T("Список IPSet обновлён", "IPSet list updated")
+                                        : L.T("Список IPSet скачан про запас: сейчас IPSet не «По списку», он включится, когда выберете этот режим",
+                                              "IPSet list saved for later: IPSet isn't set to “List” now; it applies when you pick that mode");
+                    Journal.Add(msg); Toast(msg);
+                });
         }
     }
 }

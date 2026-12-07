@@ -88,6 +88,19 @@ namespace ZapretGui
             AddConflict(list, running(n => has("TracSrvWrapper")(n) || has("EPWD")(n)), "Check Point", L.T("Попробуйте удалить Check Point", "Try uninstalling Check Point"));
             AddConflict(list, running(has("SmartByte")), "SmartByte", L.T("Отключите SmartByte в services.msc", "Disable SmartByte in services.msc"));
 
+            string tun = TunnelVpn();
+            string fakeIp = FakeIp();
+            if (fakeIp != null)
+                list.Add(Warn(L.T("VPN подменяет адреса сайтов (fake-ip)", "The VPN fakes site addresses (fake-ip)"),
+                    fakeIp + L.T(". Проверки программы идут через VPN даже с исключениями по программам, поэтому плашки и подбор неверны. ", ". The app's checks go through the VPN even with per-app exclusions, so the cards and the test are wrong. ") +
+                    L.T(FakeIpHelp, FakeIpHelpEn)));
+            else if (tun != null && TunnelAccepted(tun))
+                list.Add(Ok(L.T("VPN в режиме TUN: ZapretGUI и curl в исключениях (по вашим словам)", "TUN-mode VPN: ZapretGUI and curl are excluded (as you said)")));
+            else if (tun != null)
+                list.Add(Warn(L.T("Работает VPN или прокси в режиме TUN", "A VPN or proxy in TUN mode is running"),
+                    tun + L.T(". Проверки программы идут через него, а не через zapret: плашки и подбор покажут, что работает любая стратегия. Добавьте ZapretGUI.exe и curl.exe в исключения VPN (как браузер) или выключайте его на время подбора.",
+                              ". The app's checks go through it, not through zapret: the cards and the test will show that any strategy works. Exclude ZapretGUI.exe and curl.exe in the VPN (like your browser) or turn it off while testing.")));
+
             var vpn = running(n => has("VPN")(n) || has("HappService")(n));
             list.Add(vpn.Count > 0
                 ? Warn(L.T("Найдены службы VPN", "VPN services found"), string.Join(", ", vpn.Select(s => s.ServiceName)) + L.T(" — отключите VPN", " — disable VPNs"))
@@ -114,14 +127,26 @@ namespace ZapretGui
             {
                 var it = Bad(L.T("Папку zapret могут менять программы без прав администратора", "Programs without admin rights can change the zapret folder"),
                     L.T("Запись есть у: ", "Write access: ") + who +
-                    L.T(". Служба zapret запускается из этой папки от имени SYSTEM, поэтому вредоносная программа могла бы подменить winws.exe. " +
+                    L.T(". Служба zapret запускается из этой папки от имени SYSTEM, поэтому вредоносная программа могла бы подменить winws или его скрипты. " +
                         "«Защитить» оставит запись только администраторам, как в Program Files.",
-                        ". The zapret service runs from this folder as SYSTEM, so malware could replace winws.exe. " +
+                        ". The zapret service runs from this folder as SYSTEM, so malware could replace winws or its scripts. " +
                         "“Protect” leaves write access to administrators only, like Program Files."));
                 it.FixText = L.T("Защитить", "Protect");
                 string root = z.Root;
                 it.Fix = () => { FolderAcl.Harden(root); Journal.Add(L.T("Права на папку zapret: запись только у администраторов", "zapret folder permissions: write access for administrators only")); };
                 list.Add(it);
+            }
+
+            // Сама программа: задачи планировщика запускают её с наивысшими правами
+            string appWho = FolderAcl.AppWritableBy();
+            if (appWho != null)
+            {
+                string appDir = "";
+                try { appDir = Path.GetDirectoryName(System.Reflection.Assembly.GetEntryAssembly().Location); } catch { }
+                list.Add(Warn(L.T("Программу могут подменить программы без прав администратора", "Programs without admin rights could replace this app"),
+                    L.T("Запись в папку ", "Write access to ") + appDir + L.T(" есть у: ", ": ") + appWho +
+                    L.T(". Пока так, «Запуск с Windows» и подбор по расписанию не включаются. Перенесите ZapretGUI.exe в папку zapret.",
+                        ". Until this is fixed, start with Windows and the scheduled test stay off. Move ZapretGUI.exe to the zapret folder.")));
             }
 
             bool sys = Directory.Exists(z.Bin) && Directory.GetFiles(z.Bin, "*.sys").Length > 0;
@@ -139,12 +164,12 @@ namespace ZapretGui
             }
             catch { }
 
-            // WinDivert без winws
-            bool winws = Process.GetProcessesByName("winws").Length > 0;
+            // WinDivert без winws (zapret 1.x) и winws2 (zapret 2.x)
+            bool winws = Zapret.WinwsProcesses().Length > 0;
             bool divert = all.Any(s => { try { return s.ServiceName.Equals("WinDivert", StringComparison.OrdinalIgnoreCase) && s.Status != ServiceControllerStatus.Stopped; } catch { return false; } });
             if (!winws && divert)
             {
-                var it = Warn(L.T("WinDivert активен без winws.exe", "WinDivert is active without winws.exe"), L.T("Остался от другой программы обхода", "Left over by another bypass tool"));
+                var it = Warn(L.T("WinDivert активен, а обход zapret не запущен", "WinDivert is active but the zapret bypass is not running"), L.T("Остался от другой программы обхода", "Left over by another bypass tool"));
                 it.FixText = L.T("Удалить", "Remove");
                 it.Fix = Zapret.RemoveDriver;
                 list.Add(it);
@@ -322,7 +347,61 @@ namespace ZapretGui
         }
 
         // Состояние «RFC 1323 Timestamps» из «netsh interface tcp show global»: true/false, null — не удалось понять.
-        static bool? TcpTimestamps()
+        static readonly Regex SysTunnelRx = new Regex(@"teredo|isatap|6to4|ip-https|loopback|hyper-v|vethernet|virtualbox|vmware", RegexOptions.IgnoreCase);
+        static readonly Regex TunRx =new Regex(@"tun\b|tunnel|\btap\b|tap-windows|wintun|wireguard|wg\d|clash|mihomo|sing-?box|happ|v2ray|xray|hiddify|nekoray|nekobox|outline|amnezia|openvpn|vpn", RegexOptions.IgnoreCase);
+
+        // Включён ли VPN или прокси в режиме TUN (FlClashX, Happ, Clash, sing-box, WireGuard…): весь трафик идёт через него,
+        // и проверки показывают, что работает любая стратегия. Возвращает название адаптера / причину или null.
+        public static string TunnelVpn()
+        {
+            try
+            {
+                foreach (var ni in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
+                {
+                    if (ni.OperationalStatus != System.Net.NetworkInformation.OperationalStatus.Up) continue;
+                    if (ni.NetworkInterfaceType == System.Net.NetworkInformation.NetworkInterfaceType.Loopback) continue;
+                    string d = (ni.Description ?? "") + " " + (ni.Name ?? "");
+                    if (SysTunnelRx.IsMatch(d)) continue;   // системные туннели Windows (IPv6) — не VPN
+                    if (TunRx.IsMatch(d)) return ni.Description;
+                }
+            }
+            catch { }
+            string fake = FakeIp();
+            return fake != null ? L.T("подставные адреса (", "fake addresses (") + fake + ")" : null;
+        }
+
+        // VPN выдаёт подставные адреса (fake-ip: 198.18.0.0/15, так делают Clash, FlClashX, sing-box…). DNS общий для всех программ,
+        // поэтому соединения любой программы к YouTube идут через VPN — исключения по программам тут не помогают.
+        // Возвращает «www.youtube.com → 198.18.0.34» или null.
+        public static string FakeIp()
+        {
+            foreach (string host in new[] { "www.youtube.com", "www.google.com" })
+            {
+                try
+                {
+                    foreach (var ip in System.Net.Dns.GetHostAddresses(host))
+                    {
+                        byte[] b = ip.GetAddressBytes();
+                        if (b.Length == 4 && b[0] == 198 && (b[1] == 18 || b[1] == 19)) return host + " → " + ip;
+                    }
+                }
+                catch { }
+            }
+            return null;
+        }
+
+        public const string FakeIpHelp = "Переключите DNS в VPN с fake-ip на режим с настоящими адресами (redir-host / real-ip) или выключите TUN на время подбора.";
+        public const string FakeIpHelpEn = "Switch the VPN DNS from fake-ip to a mode with real addresses (redir-host / real-ip) or turn TUN off while testing.";
+
+        // Человек сказал, что в этом VPN ZapretGUI.exe и curl.exe идут мимо него (исключения настроены) — не предупреждать.
+        public static bool TunnelAccepted(string tun)
+        {
+            return tun != null && Prefs.Get("TunAccepted", "") == tun;
+        }
+
+        public static void AcceptTunnel(string tun) { Prefs.Set("TunAccepted", tun ?? ""); }
+
+        internal static bool? TcpTimestamps()
         {
             string s = Zapret.RunOutput("netsh.exe", "interface tcp show global");
             if (s == null) return null;

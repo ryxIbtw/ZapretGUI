@@ -451,6 +451,8 @@ namespace ZapretGui
             ContentRendered += delegate { Start(); };
         }
 
+        public override void PageShown() { Start(); }
+
         public void Start()
         {
             if (running) return;

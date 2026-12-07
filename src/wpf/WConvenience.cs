@@ -411,6 +411,7 @@ namespace ZapretGui
 
         void SavePosition()
         {
+            if (IsVisible) SaveSize();   // большое окно: размер и «развёрнуто»
             if (snapPath != null || WindowState != WindowState.Normal || !IsVisible) return;
             Prefs.Set("WinLeft", Left.ToString(System.Globalization.CultureInfo.InvariantCulture));
             Prefs.Set("WinTop", Top.ToString(System.Globalization.CultureInfo.InvariantCulture));

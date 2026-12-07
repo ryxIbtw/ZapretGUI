@@ -458,6 +458,7 @@ namespace ZapretGui
         public static void Set(bool on)
         {
             if (!on) { Zapret.Run("schtasks.exe", "/Delete /TN " + TaskName + " /F"); return; }
+            CheckSafeToSchedule();
             string exe = Application.ExecutablePath;
             string user = SecurityElement.Escape(WindowsIdentity.GetCurrent().Name);
             string xml =
@@ -471,11 +472,25 @@ namespace ZapretGui
                 "  <Actions Context=\"Author\"><Exec><Command>" + SecurityElement.Escape(exe) + "</Command><Arguments>--tray</Arguments>" +
                 "<WorkingDirectory>" + SecurityElement.Escape(Path.GetDirectoryName(exe)) + "</WorkingDirectory></Exec></Actions>\r\n" +
                 "</Task>\r\n";
-            string f = Path.Combine(Path.GetTempPath(), "zapretgui-task.xml");
+            // XML — рядом с программой (её папку меняют только администраторы, проверено выше), под случайным именем.
+            // Не в %TEMP%: там файл успела бы подменить любая программа, и задача запускала бы чужую команду с наивысшими правами.
+            string f = Path.Combine(Path.GetDirectoryName(exe), ".zapretgui-task-" + Guid.NewGuid().ToString("N").Substring(0, 12) + ".xml");
             File.WriteAllText(f, xml, Encoding.Unicode);
-            int code = Zapret.Run("schtasks.exe", "/Create /TN " + TaskName + " /XML \"" + f + "\" /F");
-            try { File.Delete(f); } catch { }
+            int code;
+            try { code = Zapret.Run("schtasks.exe", "/Create /TN " + TaskName + " /XML \"" + f + "\" /F"); }
+            finally { try { File.Delete(f); } catch { } }
             if (code != 0) throw new Exception(L.T("Не удалось создать задачу автозапуска", "Could not create the autostart task"));
+        }
+
+        // Задачи планировщика запускают программу с наивысшими правами без вопроса UAC.
+        // Если её файл или папку может менять кто-то без прав администратора — задачу не создавать.
+        public static void CheckSafeToSchedule()
+        {
+            string who = FolderAcl.AppWritableBy();
+            if (who != null)
+                throw new Exception(L.T("Программа лежит в папке, которую могут менять программы без прав администратора (", "The app is in a folder that programs without admin rights can change (") + who +
+                    L.T("). Задача с наивысшими правами отсюда была бы небезопасной. Перенесите ZapretGUI.exe в папку zapret и включите снова.",
+                        "). A task with the highest privileges from here would be unsafe. Move ZapretGUI.exe to the zapret folder and turn it on again."));
         }
     }
 }

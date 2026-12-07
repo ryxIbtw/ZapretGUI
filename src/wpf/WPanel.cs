@@ -146,13 +146,20 @@ namespace ZapretGui
             acts.Children.Add(more);
             sp.Children.Add(acts);
 
-            mainPage.Children.Add(sp);
+            if (Full)
+            {
+                // большое окно: та же панель, но не шире 900 и с «Последними событиями»; если не помещается по высоте — прокрутка
+                sp.Margin = new Thickness(28, 18, 28, 18);
+                sp.Children.Insert(sp.Children.IndexOf(acts), BuildRecent());
+                mainPage.Children.Add(Scroll(LeftMax(sp, 900)));
+            }
+            else mainPage.Children.Add(sp);
             RefreshToday();
         }
 
         // ---------- Свои плитки и простой режим ----------
 
-        public static readonly string[] TileKeys = { "auto", "watch", "game", "ipset", "guistart", "tray" };
+        public static readonly string[] TileKeys = { "auto", "watch", "ws", "game", "ipset", "guistart", "tray" };
         const string DefaultTiles = "auto,watch,game,ipset";
         bool simple;
         List<string> tiles = new List<string>();
@@ -186,6 +193,7 @@ namespace ZapretGui
                 case "auto": return rowAuto;
                 case "watch": return rowWatch;
                 case "game": return rowGame;
+                case "ws": return rowWs;
                 case "ipset": return rowIpset;
                 case "guistart": return rowGuiStart;
                 default: return rowTray;
@@ -200,6 +208,10 @@ namespace ZapretGui
             rowWatch = new SettingRowW(L.T("Сторож", "Watchdog"), true, "shield", L.T("перезапуск, если обход упал", "restart if the bypass crashes"), false, rh);
             rowGame = new SettingRowW(L.T("Игровой фильтр", "Game filter"), false, "monitor", L.T("для онлайн-игр", "for online games"), false, rh);
             rowIpset = new SettingRowW("IPSet", false, "globe", L.T("обход по IP-адресам", "bypass by IP address"), false, rh);
+            rowWs = new SettingRowW("YouTube WS", false, "play", L.T("чинит загрузку видео", "fixes video loading"), false, rh);
+            rowWs.SetHelp(L.T("YouTube WS (zapret 2) — отдельный обход для серверов видео YouTube. Чаще помогает, когда сайт открывается, а видео не грузится, но видео идёт медленнее. Чем ближе к вам сервер Google, тем быстрее. По умолчанию включён (ws-disorder). Если видео тормозит — попробуйте другой режим или выключите.",
+                "YouTube WS (zapret 2) — a separate bypass for YouTube video servers. It often helps when the site opens but videos don't load, at the cost of speed. The closer the Google server, the faster. On by default (ws-disorder). If videos stall, try another mode or turn it off."));
+            rowWs.Click += delegate { ShowWsMenu(); };
             rowGuiStart = new SettingRowW(L.T("Программа с Windows", "App with Windows"), true, "monitor", L.T("сразу свёрнутой в трей", "minimized to tray"), false, rh);
             rowTray = new SettingRowW(L.T("Крестик — в трей", "Close to tray"), true, "tray", L.T("выход — через значок в трее", "quit via the tray icon"), false, rh);
             rowLang = new SettingRowW(L.T("Язык", "Language"), false, "globe", "", false, rh);
@@ -225,7 +237,7 @@ namespace ZapretGui
             rowZapretAuto.Click += delegate { ZapretAutoUpdate = !ZapretAutoUpdate; UpdateUi(); };
             rowRollback = new SettingRowW(L.T("Вернуть прошлую версию программы", "Roll back the app"), false, "chevronLeft", L.T("если после обновления стало хуже", "if an update made things worse"), true, rh);
             rowRollback.Click += delegate { RollbackGui(); };
-            rowVerify = new SettingRowW(L.T("Проверить файлы zapret", "Verify zapret files"), false, "shield", L.T("не удалил ли антивирус winws.exe или драйвер", "did an antivirus remove winws.exe or the driver"), true, rh);
+            rowVerify = new SettingRowW(L.T("Проверить файлы zapret", "Verify zapret files"), false, "shield", L.T("не удалил ли антивирус winws или драйвер", "did an antivirus remove winws or the driver"), true, rh);
             rowVerify.Click += delegate { VerifyZapret(); };
             rowCleanOld = new SettingRowW(L.T("Очистить старые стратегии", "Clean up old strategies"), false, "x", L.T("папка old-strategies после обновлений zapret", "the old-strategies folder left by zapret updates"), true, rh);
             rowCleanOld.Click += delegate { CleanOldStrategies(); };
@@ -261,8 +273,8 @@ namespace ZapretGui
                 "Game filter — also bypass game ports (1024 and up). Turn it on if voice chats or online games don't work; otherwise leave it off, since it affects more traffic."));
             rowFakes.SetHelp(L.T("Fake-файлы — «обманные» пакеты, которые zapret отправляет перед настоящими. Меняйте их, только если Discord или игры не подключаются.",
                 "Fake files — decoy packets zapret sends before the real ones. Change them only if Discord or games don't connect."));
-            rowWatch.SetHelp(L.T("Сторож следит, чтобы обход не выключился сам: если winws.exe упал, программа его перезапустит (не больше 3 раз за 5 минут).",
-                "The watchdog keeps the bypass running: if winws.exe crashes, the app restarts it (up to 3 times in 5 minutes)."));
+            rowWatch.SetHelp(L.T("Сторож следит, чтобы обход не выключился сам: если winws упал, программа его перезапустит (не больше 3 раз за 5 минут).",
+                "The watchdog keeps the bypass running: if winws crashes, the app restarts it (up to 3 times in 5 minutes)."));
             rowAuto.SetHelp(L.T("Обход ставится службой Windows и включается сам при запуске компьютера, даже если программа закрыта.",
                 "The bypass is installed as a Windows service and starts with the PC, even if the app is closed."));
             rowAutoFix.SetHelp(L.T("Если YouTube или Discord не открываются 5 минут подряд, программа сама пробует другие стратегии (сначала избранные), пока не заработает.",
@@ -295,6 +307,7 @@ namespace ZapretGui
                 case "auto": return L.T("Обход с Windows", "Bypass with Windows");
                 case "watch": return L.T("Сторож", "Watchdog");
                 case "game": return L.T("Игровой фильтр", "Game filter");
+                case "ws": return "YouTube WS";
                 case "ipset": return "IPSet";
                 case "guistart": return L.T("Программа с Windows", "App with Windows");
                 default: return L.T("Крестик — в трей", "Close to tray");

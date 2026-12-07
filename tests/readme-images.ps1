@@ -84,9 +84,9 @@ $rg = New-Object System.Windows.Media.RadialGradientBrush
 $rg.GradientStops.Add((New-Object System.Windows.Media.GradientStop ([System.Windows.Media.Color]::FromArgb(56, 52, 211, 153)), 0))
 $rg.GradientStops.Add((New-Object System.Windows.Media.GradientStop ([System.Windows.Media.Color]::FromArgb(0, 52, 211, 153)), 1)); $g.Fill = $rg
 [System.Windows.Controls.Canvas]::SetLeft($g, 540); [System.Windows.Controls.Canvas]::SetTop($g, -20); $b.Children.Add($g) | Out-Null
-$k = 0.85
-$b.Children.Add((Win $l 830 124 ($W1 * $k) ($H1 * $k) '#D9DCE2')) | Out-Null
-$b.Children.Add((Win $d 726 70 ($W1 * $k) ($H1 * $k) '#2C2D33')) | Out-Null
+$k = 0.6   # с 3.0 окно большое (меню слева) — на баннере мельче
+$b.Children.Add((Win $l 750 150 ($W1 * $k) ($H1 * $k) '#D9DCE2')) | Out-Null
+$b.Children.Add((Win $d 650 92 ($W1 * $k) ($H1 * $k) '#2C2D33')) | Out-Null
 $b.Children.Add((Txt 'Zapret GUI' 76 '#ECECEE' 'SemiBold' 84 188 $null)) | Out-Null
 $sub = Txt "Понятный интерфейс для обхода блокировок`nYouTube и Discord — всё на одной панели" 24 '#8B8C94' 'Normal' 88 312 $null
 $sub.FontFamily = New-Object System.Windows.Media.FontFamily 'Segoe UI Variable Text, Segoe UI'; $b.Children.Add($sub) | Out-Null

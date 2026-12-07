@@ -69,7 +69,7 @@ namespace ZapretGui
             return order.Where(strategies.Contains).Take(5).ToList();
         }
 
-        void ShowStrategies() { new StrategiesW(this).ShowDialog(); UpdateUi(); }
+        void ShowStrategies() { if (Full) { Navigate("strategies"); return; } new StrategiesW(this).ShowDialog(); UpdateUi(); }
 
         // ---------- подбор по расписанию ----------
 
@@ -98,6 +98,7 @@ namespace ZapretGui
                 : "/Delete /F /TN \"" + ScheduleTask + "\"";
             try
             {
+                if (on) GuiAutostart.CheckSafeToSchedule();
                 using (var p = Process.Start(new ProcessStartInfo("schtasks.exe", args) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true }))
                 {
                     string err = p.StandardError.ReadToEnd();
@@ -117,6 +118,8 @@ namespace ZapretGui
         internal void ScheduledPick()
         {
             if (busy) { Journal.Add(L.T("Подбор по расписанию пропущен: программа занята", "Scheduled test skipped: the app is busy")); return; }
+            string tun = Diag.TunnelVpn();
+            if (tun != null && (!Diag.TunnelAccepted(tun) || Diag.FakeIp() != null)) { Journal.Add(L.T("Подбор по расписанию пропущен: работает VPN в режиме TUN (", "Scheduled test skipped: a TUN-mode VPN is running (") + tun + L.T(") — результат был бы неверным", ") — the result would be wrong")); return; }
             strategies = z.Strategies();
             var list = QuickList();
             if (list.Count < 2) list = strategies.Take(8).ToList();
@@ -129,7 +132,7 @@ namespace ZapretGui
         void FinishScheduledPick(List<PickResult> results, bool partial, bool wasActive, string prev)
         {
             if (!partial && results.Count > 0) PickHistory.Save(results);
-            var ranked = PickResult.Rank(results);
+            var ranked = PickResult.Rank(results, prev);
             var best = ranked.FirstOrDefault(r => r.Works);
             var cur = results.FirstOrDefault(r => r.Name == prev);
             if (best != null) FlowTest.SaveReport(z, results, best);

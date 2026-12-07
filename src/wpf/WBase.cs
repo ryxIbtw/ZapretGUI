@@ -42,6 +42,55 @@ namespace ZapretGui
 
         public void ApplyScale() { scale.ScaleX = scale.ScaleY = Theme.UiScale; }
 
+        // ---------- встроено в страницу большого окна ----------
+        // Окно не показывается: его содержимое забирается на страницу. «Закрыть», «Готово» и т. п. тогда возвращают на главную.
+        public bool Embedded { get; private set; }
+        public Action EmbedClose;
+
+        public new void Close()
+        {
+            if (Embedded) { var a = EmbedClose; if (a != null) a(); return; }
+            base.Close();
+        }
+
+        // Забрать содержимое для страницы: фиксированная ширина становится гибкой, внутренние прокрутки — во всю высоту
+        // (страница прокручивается целиком).
+        public FrameworkElement TakeContent()
+        {
+            Embedded = true;
+            var c = Root.Child as FrameworkElement;
+            Root.Child = null;
+            if (c == null) return null;
+            var inner = c is ScrollViewer ? ((ScrollViewer)c).Content as FrameworkElement : c;
+            if (inner != null)
+            {
+                inner.Width = double.NaN;   // ширину задаёт страница
+                inner.HorizontalAlignment = HorizontalAlignment.Stretch;
+            }
+            if (inner != null) FreeScrolls(inner);
+            OnEmbed(c);
+            return c;
+        }
+
+        static void FreeScrolls(DependencyObject d)
+        {
+            foreach (object o in LogicalTreeHelper.GetChildren(d))
+            {
+                var sv = o as ScrollViewer;
+                if (sv != null && !double.IsNaN(sv.Height)) { sv.Height = double.NaN; sv.VerticalScrollBarVisibility = ScrollBarVisibility.Disabled; }
+                var dob = o as DependencyObject;
+                if (dob != null) FreeScrolls(dob);
+            }
+        }
+
+        protected virtual void OnEmbed(FrameworkElement content) { }
+
+        // Страница стала видна (у встроенного окна нет своих Loaded / ContentRendered).
+        public virtual void PageShown() { }
+
+        // Страница ушла: настоящее закрытие невидимого окна — чтобы сработали отписки в Closed.
+        public void ReleaseEmbedded() { Embedded = false; base.Close(); }
+
         // Тёмный/светлый заголовок окна в цвет фона (Windows 10 2004+/Windows 11).
         public static void TitleBar(Window w)
         {
@@ -112,14 +161,31 @@ namespace ZapretGui
             Grid.SetColumn(tb, 1);
             grid.Children.Add(tb);
 
-            var bar = new WrapPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 22, 0, 0) };
             MessageBoxResult primary = defs[defs.Count - 1].Item2;
-            for (int i = 0; i < defs.Count; i++)
+            Panel bar;
+            if (defs.Count >= 3)
             {
-                var d = defs[i];
-                var b = new Pill(d.Item1, i < defs.Count - 1) { MinWidth = 96, Margin = new Thickness(10, 0, 0, 0) };
-                b.Click += delegate { result = d.Item2; w.Close(); };
-                bar.Children.Add(b);
+                // три и больше вариантов (часто с длинными подписями) — столбиком во всю ширину, главный сверху:
+                // в строку они не помещаются и переносятся криво
+                bar = new StackPanel { Margin = new Thickness(54, 20, 0, 0) };
+                for (int i = defs.Count - 1; i >= 0; i--)
+                {
+                    var d = defs[i];
+                    var b = new Pill(d.Item1, i < defs.Count - 1) { HorizontalAlignment = HorizontalAlignment.Stretch, Margin = new Thickness(0, i == defs.Count - 1 ? 0 : 8, 0, 0) };
+                    b.Click += delegate { result = d.Item2; w.Close(); };
+                    bar.Children.Add(b);
+                }
+            }
+            else
+            {
+                bar = new WrapPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 22, 0, 0) };
+                for (int i = 0; i < defs.Count; i++)
+                {
+                    var d = defs[i];
+                    var b = new Pill(d.Item1, i < defs.Count - 1) { MinWidth = 96, Margin = new Thickness(10, 0, 0, 0) };
+                    b.Click += delegate { result = d.Item2; w.Close(); };
+                    bar.Children.Add(b);
+                }
             }
             Grid.SetRow(bar, 1); Grid.SetColumnSpan(bar, 2);
             grid.Children.Add(bar);

@@ -29,7 +29,7 @@ namespace ZapretGui
         PowerHero power;
         ServiceCardW cardYt, cardDc;
         StrategyPickerW picker;
-        SettingRowW rowAuto, rowGame, rowIpset, rowLang, rowTheme, rowGuiStart, rowTray, rowWatch, rowDiag, rowFakes, rowUpdate;
+        SettingRowW rowAuto, rowGame, rowWs, rowIpset, rowLang, rowTheme, rowGuiStart, rowTray, rowWatch, rowDiag, rowFakes, rowUpdate;
         IconButton gear, themeBtn;
         TextBlock version, hint;
         WF.NotifyIcon tray;
@@ -181,6 +181,8 @@ namespace ZapretGui
         void BuildUi()
         {
             LoadLayoutPrefs();
+            ApplyWindowMode();
+            if (Full) { BuildFullUi(); return; }   // большое окно с меню слева (WShell.cs)
             cardYt = cardDc = null; picker = null; todayBar = null; banner = null;
             var root = new Grid { Width = Wd, Height = Ht, Background = W.Bg, LayoutTransform = rootScale };
             rootGrid = root;
@@ -255,6 +257,12 @@ namespace ZapretGui
         void BuildSettingsPage()
         {
             var sp = new StackPanel { Margin = new Thickness(20, 0, 20, 0) };
+            if (Full)
+            {
+                sp.Margin = new Thickness(28, 18, 28, 0);
+                var title = W.T(L.T("Настройки", "Settings"), W.Title, W.Text, true); title.Margin = new Thickness(0, 0, 0, 12);
+                sp.Children.Add(title);
+            }
             // строки, которые не стоят плитками на панели, — здесь
             Func<string, bool> here = k => !tiles.Contains(k);
 
@@ -265,7 +273,7 @@ namespace ZapretGui
             if (here("tray")) cGeneral.Add(rowTray);
             cGeneral.Add(rowHotkey); cGeneral.Add(rowProfiles); cGeneral.Add(rowAutoApps); cGeneral.Add(rowNotify); cGeneral.Add(rowWeekly);
 
-            foreach (string k in new[] { "auto", "watch", "game", "ipset" }) if (here(k)) cBypass.Add(RowFor(k));
+            foreach (string k in new[] { "auto", "watch", "ws", "game", "ipset" }) if (here(k)) cBypass.Add(RowFor(k));
             cBypass.Add(rowAutoFix); cBypass.Add(rowSchedule); cBypass.Add(rowIpsetAuto); cBypass.Add(rowGameQuiet); cBypass.Add(rowFakes);
 
             cLook.Add(rowTheme);
@@ -303,7 +311,7 @@ namespace ZapretGui
             foot.Margin = new Thickness(0, 14, 0, 12);
             sp.Children.Add(foot);
             // настроек может быть больше, чем помещается, — с прокруткой
-            var scroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Content = sp };
+            var scroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Content = Full ? LeftMax(sp, 820) : (FrameworkElement)sp };
             settingsPage.Children.Add(scroll);
         }
 
@@ -364,6 +372,7 @@ namespace ZapretGui
             if (!welcomeActive) return;
             welcomeActive = false;
             settingsOpen = false;
+            if (Full) { welcomePage.Visibility = Visibility.Collapsed; Navigate("home"); return; }
             if (IsVisible && !Fx.Off) SlideTo(mainPage, welcomePage, -1);
             else { welcomePage.Visibility = Visibility.Collapsed; mainPage.Visibility = Visibility.Visible; }
             UpdateUi();
@@ -374,11 +383,13 @@ namespace ZapretGui
             gear.SetIcon(settingsOpen ? "chevronLeft" : "gear");
             if (welcomeActive)
             {
-                foreach (var p in new[] { mainPage, settingsPage }) p.Visibility = Visibility.Collapsed;
+                foreach (var p in new[] { mainPage, settingsPage, extPage }) if (p != null) p.Visibility = Visibility.Collapsed;
                 welcomePage.Visibility = Visibility.Visible;
+                foreach (var kv in navItems) kv.Value.On = kv.Key == "home";
                 UpdateUi();
                 return;
             }
+            if (Full) { Navigate(settingsOpen ? "settings" : (page == "settings" ? "home" : page)); return; }
             Grid show = settingsOpen ? settingsPage : mainPage, hide = settingsOpen ? mainPage : settingsPage;
             if (animate && !Fx.Off && IsVisible && hide.Visibility == Visibility.Visible) SlideTo(show, hide, settingsOpen ? 1 : -1);
             else

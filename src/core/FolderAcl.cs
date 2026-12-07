@@ -1,6 +1,7 @@
 // Права на папку zapret. Из неё служба zapret запускается от имени SYSTEM, а задачи планировщика —
 // с наивысшими правами, поэтому менять файлы в ней должны только администраторы (как в Program Files).
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Security.AccessControl;
 using System.Security.Principal;
@@ -45,16 +46,37 @@ namespace ZapretGui
             return null;
         }
 
-        // Проверяет папку zapret и то, что из неё запускается с повышенными правами.
+        static string AppExe
+        {
+            get { try { return System.Reflection.Assembly.GetEntryAssembly().Location; } catch { return null; } }
+        }
+
+        // Проверяет папку zapret и то, что из неё запускается с повышенными правами:
+        // winws.exe / winws2.exe, lua-скрипты zapret 2 (их выполняет winws2 от имени SYSTEM), service.bat, программа.
         public static string WritableBy(string root)
         {
-            string exe = null;
-            try { exe = System.Reflection.Assembly.GetEntryAssembly().Location; } catch { }
-            var paths = new[] { root, Path.Combine(root, "bin"), Path.Combine(root, @"bin\winws.exe"), Path.Combine(root, "service.bat"), exe };
+            string exe = AppExe;
+            var paths = new List<string> { root, Path.Combine(root, "bin"), Path.Combine(root, @"bin\winws.exe"), Path.Combine(root, @"bin\winws2.exe"),
+                Path.Combine(root, "lua"), Path.Combine(root, "service.bat") };
+            try { if (Directory.Exists(Path.Combine(root, "lua"))) paths.AddRange(Directory.GetFiles(Path.Combine(root, "lua"), "*.lua")); } catch { }
+            if (exe != null && (Path.GetDirectoryName(exe) ?? "").Equals(root.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)) paths.Add(exe);
+            return FirstWritable(paths);
+        }
+
+        // Может ли кто-то, кроме администраторов, подменить саму программу (её файл или папку).
+        // Задачи планировщика запускают её с наивысшими правами, поэтому так быть не должно.
+        public static string AppWritableBy()
+        {
+            string exe = AppExe;
+            if (string.IsNullOrEmpty(exe)) return null;
+            return FirstWritable(new[] { Path.GetDirectoryName(exe), exe });
+        }
+
+        static string FirstWritable(IEnumerable<string> paths)
+        {
             foreach (string p in paths)
             {
                 if (string.IsNullOrEmpty(p)) continue;
-                if (p == exe && !(Path.GetDirectoryName(p) ?? "").Equals(root.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)) continue;
                 try
                 {
                     FileSystemSecurity sec;

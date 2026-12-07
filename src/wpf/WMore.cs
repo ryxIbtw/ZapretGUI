@@ -135,7 +135,20 @@ namespace ZapretGui
 
         // ---------- проверка файлов zapret ----------
 
-        static readonly string[] NeededFiles = { @"bin\winws.exe", @"bin\WinDivert.dll", @"bin\WinDivert64.sys", @"bin\cygwin1.dll", "service.bat", @"lists\list-general.txt" };
+        static readonly string[] NeededCommon = { @"bin\WinDivert.dll", @"bin\WinDivert64.sys", @"bin\cygwin1.dll", "service.bat", @"lists\list-general.txt" };
+        static readonly string[] NeededV1 = { @"bin\winws.exe" };
+        // zapret 2.x: winws2 и lua-скрипты, без которых не запускается ни одна стратегия
+        static readonly string[] NeededV2 = { @"bin\winws2.exe", @"lua\blobs.lua", @"lua\zapret-lib.lua", @"lua\zapret-antidpi.lua" };
+
+        // zapret 2.x узнаётся по service.bat, а не по bin — winws2.exe мог удалить антивирус
+        string[] NeededFiles
+        {
+            get
+            {
+                bool v2 = z.IsV2 || z.HasYoutubeWs || Directory.Exists(z.Lua);
+                return (v2 ? NeededV2 : NeededV1).Concat(NeededCommon).ToArray();
+            }
+        }
 
         void VerifyZapret()
         {
@@ -567,8 +580,8 @@ namespace ZapretGui
             z = zapret;
             var sp = new StackPanel { Width = 620, Margin = new Thickness(20, 16, 20, 16) };
             sp.Children.Add(W.T(Title, W.Title, W.Text, true));
-            var d = W.T(L.T("Копия стратегии «" + source + "». Меняйте параметры winws.exe и сохраните под своим именем — исходная стратегия не изменится. Для опытных: ошибка в параметрах — и обход не запустится.",
-                "A copy of “" + source + "”. Change the winws.exe options and save under your own name — the original stays as is. For advanced users: a wrong option and the bypass won't start."), W.Small, W.Muted);
+            var d = W.T(L.T("Копия стратегии «" + source + "». Меняйте параметры winws и сохраните под своим именем — исходная стратегия не изменится. Для опытных: ошибка в параметрах — и обход не запустится.",
+                "A copy of “" + source + "”. Change the winws options and save under your own name — the original stays as is. For advanced users: a wrong option and the bypass won't start."), W.Small, W.Muted);
             d.TextWrapping = TextWrapping.Wrap; d.Margin = new Thickness(0, 4, 0, 10);
             sp.Children.Add(d);
             string baseName = Regex.Replace(source, @"\s*\((моя|my)( \d+)?\)$", "");
@@ -605,7 +618,16 @@ namespace ZapretGui
                 try { old = File.ReadAllText(path); } catch { }
                 if (!old.Contains(Marker)) { error.Text = L.T("Так называется стратегия Flowseal — выберите другое имя", "A Flowseal strategy has this name — pick another"); return; }
             }
-            if (body.Text.IndexOf("winws.exe", StringComparison.OrdinalIgnoreCase) < 0) { error.Text = L.T("В тексте нет запуска winws.exe", "The text doesn't start winws.exe"); return; }
+            string exe;
+            try { z.ParseArgs(body.Text.Replace("\r", "").Split('\n'), out exe); }
+            catch { error.Text = L.T("В тексте нет запуска winws2.exe (или winws.exe)", "The text doesn't start winws2.exe (or winws.exe)"); return; }
+            if (!File.Exists(Path.Combine(z.Bin, exe)))
+            {
+                error.Text = exe == "winws.exe" && z.IsV2
+                    ? L.T("Это стратегия для старого zapret 1.x (winws.exe). В zapret 2 нужен winws2.exe и параметры --lua-desync.", "This is a zapret 1.x strategy (winws.exe). zapret 2 needs winws2.exe and --lua-desync options.")
+                    : L.T("В папке bin нет ", "The bin folder has no ") + exe;
+                return;
+            }
             try
             {
                 string text = body.Text.Replace("\r\n", "\n").Replace("\n", "\r\n");

@@ -70,6 +70,37 @@ namespace ZapretGui
             WMenu.ShowBelowRight(m, rowGame);
         }
 
+        static string WsLabel(string mode)
+        {
+            switch (mode)
+            {
+                case "disabled": return L.T("Выкл", "Off");
+                case "ws-disorder": return L.T("ws-disorder — обычный", "ws-disorder — default");
+                default: return mode;
+            }
+        }
+
+        void ShowWsMenu()
+        {
+            if (busy) return;
+            if (!z.HasYoutubeWs) { Toast(L.T("YouTube WS есть только в zapret 2.0 и новее", "YouTube WS needs zapret 2.0 or newer"), true); return; }
+            var m = WMenu.Create();
+            string cur = z.YoutubeWsMode;
+            foreach (var mode in z.YoutubeWsModes())
+            {
+                string md = mode.Name;
+                WMenu.Add(m, WsLabel(md), cur == md, () =>
+                {
+                    if (z.YoutubeWsMode == md) return;
+                    try { z.YoutubeWsMode = md; } catch (Exception ex) { Toast(ex.Message, true); return; }
+                    Journal.Add("YouTube WS: " + WsLabel(md));
+                    UpdateUi();
+                    RestartIfActive();
+                });
+            }
+            WMenu.ShowBelowRight(m, rowWs);
+        }
+
         void EditGamePorts()
         {
             string tcp = InputW.Show(this, L.T("Порты TCP для игрового фильтра", "TCP ports for the game filter"),

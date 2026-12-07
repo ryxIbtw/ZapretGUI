@@ -15,8 +15,8 @@ using WF = System.Windows.Forms;
 [assembly: AssemblyCompany("ryxIbtw")]
 [assembly: AssemblyCopyright("© ryxIbtw")]
 [assembly: AssemblyDescription("Интерфейс для zapret-discord-youtube by Flowseal. GUI by ryxIbtw")]
-[assembly: AssemblyVersion("2.7.0.0")]
-[assembly: AssemblyFileVersion("2.7.0.0")]
+[assembly: AssemblyVersion("3.0.0.0")]
+[assembly: AssemblyFileVersion("3.0.0.0")]
 
 namespace ZapretGui
 {
@@ -113,8 +113,20 @@ namespace ZapretGui
         static string FindRoot(string arg)
         {
             string exeDir = Path.GetDirectoryName(WF.Application.ExecutablePath);
-            foreach (string c in new[] { arg, exeDir, Prefs.Get("Root", null) })
-                if (Zapret.IsValidRoot(c)) { Prefs.Set("Root", Path.GetFullPath(c)); return Path.GetFullPath(c); }
+            string saved = Prefs.Get("Root", null);
+            foreach (string c in new[] { arg, exeDir, saved })
+            {
+                if (!Zapret.IsValidRoot(c)) continue;
+                // путь из настроек (реестр пишет любая программа пользователя) — только если папку не могут менять посторонние;
+                // иначе спросить заново: в выборе папки есть предложение её защитить
+                if (c == saved && c != arg && !string.Equals(Path.GetFullPath(c).TrimEnd('\\'), exeDir.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)
+                    && FolderAcl.WritableBy(Path.GetFullPath(c)) != null)
+                {
+                    Journal.Add(L.T("Папка zapret из настроек не защищена от записи — нужно выбрать её заново: ", "The zapret folder from settings is not write-protected — pick it again: ") + c);
+                    break;
+                }
+                Prefs.Set("Root", Path.GetFullPath(c)); return Path.GetFullPath(c);
+            }
 
             // zapret не найден — человек сам выбирает: установить zapret в свою папку или указать, где он уже лежит.
             // В обоих случаях программа переезжает в папку zapret. "" — вернуться к выбору, null — выйти.
@@ -147,6 +159,7 @@ namespace ZapretGui
                 {
                     AskW.Show(null, L.T("Здесь уже есть zapret: ", "zapret is already here: ") + target + L.T("\n\nПрограмма будет работать с ним и переедет туда.", "\n\nThe app will use it and move there."),
                         "Zapret", MessageBoxButton.OK, MessageBoxImage.Information);
+                    OfferProtect(target);
                     return UseRoot(target);
                 }
                 string warn = SelfMove.PathWarning(target);
@@ -202,11 +215,28 @@ namespace ZapretGui
                             L.T("\n\nПеренести программу в эту папку?\n\n«Да» — перенести (программа запустится уже оттуда), «Нет» — выбрать другую папку.",
                                 "\n\nMove the app to this folder?\n\n“Yes” — move (the app restarts from there), “No” — pick another folder."),
                         "Zapret", MessageBoxButton.YesNo, MessageBoxImage.Question);
-                    if (a == MessageBoxResult.Yes) return UseRoot(root);
+                    if (a == MessageBoxResult.Yes) { OfferProtect(root); return UseRoot(root); }
                     continue;
                 }
                 AskW.Show(null, L.T("В этой папке нет service.bat и папки bin.", "This folder has no service.bat and bin folder."), "Zapret", MessageBoxButton.OK, MessageBoxImage.Warning);
             }
+        }
+
+        // Готовая папка zapret (например, распакованная Проводником) обычно открыта на запись всем пользователям.
+        // Из неё служба запускается от имени SYSTEM — предложить закрыть её так же, как при установке.
+        static void OfferProtect(string root)
+        {
+            string who = FolderAcl.WritableBy(root);
+            if (who == null) return;
+            var a = AskW.Show(null, L.T("Папку ", "The folder ") + root + L.T(" могут менять программы без прав администратора (запись есть у: ", " can be changed by programs without admin rights (write access: ") + who + L.T(").\n\n" +
+                    "Служба zapret запускается из неё от имени SYSTEM, поэтому вредоносная программа могла бы подменить файлы обхода.\n\n" +
+                    "Защитить папку? Менять её смогут только администраторы, как Program Files. Ваши файлы не изменятся.",
+                    ").\n\nThe zapret service runs from it as SYSTEM, so malware could replace the bypass files.\n\n" +
+                    "Protect the folder? Only administrators will be able to change it, like Program Files. Your files stay as they are."),
+                "Zapret", MessageBoxButton.YesNo, MessageBoxImage.Warning);
+            if (a != MessageBoxResult.Yes) { Journal.Add(L.T("Папка zapret оставлена без защиты по выбору пользователя: ", "zapret folder left unprotected by user choice: ") + root); return; }
+            try { FolderAcl.Harden(root); Journal.Add(L.T("Права на папку zapret: запись только у администраторов", "zapret folder permissions: write access for administrators only")); }
+            catch (Exception ex) { AskW.Show(null, L.T("Не удалось защитить папку: ", "Could not protect the folder: ") + ex.Message, "Zapret", MessageBoxButton.OK, MessageBoxImage.Warning); }
         }
 
         // Запомнить папку zapret и перенести программу туда; не вышло — работать с того места, где программа лежит сейчас.
@@ -320,6 +350,8 @@ namespace ZapretGui
             w.StatsSource = DemoStats;
             w.RefreshToday();
             w.SnapPrepare();
+            string nav = Environment.GetEnvironmentVariable("ZAPRETGUI_SNAP_NAV");   // страница большого окна: strategies, sites, stats, diag, journal, about
+            if (!string.IsNullOrEmpty(nav)) w.Navigate(nav);
             Window target = w;
             if (page == "pick")
             {
@@ -371,7 +403,7 @@ namespace ZapretGui
             {
                 target.WindowStartupLocation = WindowStartupLocation.Manual; target.Left = -3000; target.Top = 0; target.Show();
             }
-            if (page == "ask")
+            if (page == "ask" || page == "choose")
             {
                 var t0 = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(900) };
                 t0.Tick += delegate
@@ -381,11 +413,17 @@ namespace ZapretGui
                     Application.Current.Shutdown();
                 };
                 t0.Start();
-                AskW.Show(w, "Программа по очереди включит все стратегии (18 шт.), для каждой 3 раза проверит YouTube и Discord и замерит скорость.\n\nНачать?",
+                if (page == "choose")
+                {
+                    AskW.Choose(w, "Сейчас работает VPN или прокси в режиме TUN: Meta Tunnel.\n\nПодбор проверяет сайты из ZapretGUI.exe и curl.exe. Если VPN пропускает их через себя, «работают» все стратегии и результат неверный.",
+                        "Подбор стратегии", MessageBoxImage.Warning, "Отмена", "Исключения настроены, не спрашивать", "Продолжить");
+                    return;
+                }
+                AskW.Show(w,"Программа по очереди включит все стратегии (18 шт.), для каждой 3 раза проверит YouTube и Discord и замерит скорость.\n\nНачать?",
                     "Подбор стратегии", MessageBoxButton.YesNo, MessageBoxImage.Question);
                 return;
             }
-            var t = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(page == "diag" ? 9000 : 900) };
+            var t = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(page == "diag" || nav == "diag" ? 9000 : 900) };
             t.Tick += delegate { t.Stop(); Save(target, path); Application.Current.Shutdown(); };
             t.Start();
         }

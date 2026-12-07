@@ -28,6 +28,30 @@ namespace ZapretGui
                 AskW.Show(this, L.T("В Windows нет curl.exe (бывает на старых Windows 10). Подбор пройдёт упрощённо: по одной проверке HTTPS на сайт вместо трёх (HTTP, TLS 1.2, TLS 1.3). Режим DPI будет недоступен.\n\nПродолжить?",
                         "Windows has no curl.exe (happens on older Windows 10). The test will be simplified: one HTTPS check per site instead of three (HTTP, TLS 1.2, TLS 1.3). DPI mode won't be available.\n\nContinue?"),
                     L.T("Подбор стратегии", "Find a strategy"), MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+            // VPN в режиме TUN пропускает сайты в обход zapret — тогда «работают» все стратегии, и подбор бесполезен
+            string tun = Diag.TunnelVpn();
+            string fakeIp = Diag.FakeIp();
+            if (fakeIp != null)
+            {
+                // подставные адреса: исключения по программам не помогают — предупреждать всегда
+                if (AskW.Show(this, L.T("VPN подменяет адреса сайтов (fake-ip): ", "The VPN fakes site addresses (fake-ip): ") + fakeIp +
+                        L.T(".\n\nВ этом режиме проверки идут через VPN даже у программ из исключений, поэтому подбор покажет, что работают все стратегии.\n\n",
+                            ".\n\nIn this mode checks go through the VPN even for excluded apps, so the test will show that every strategy works.\n\n") +
+                        L.T(Diag.FakeIpHelp, Diag.FakeIpHelpEn) + L.T("\n\nПродолжить всё равно?", "\n\nContinue anyway?"),
+                        L.T("Подбор стратегии", "Find a strategy"), MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
+            }
+            else if (tun != null && !Diag.TunnelAccepted(tun))
+            {
+                int c = AskW.Choose(this, L.T("Сейчас работает VPN или прокси в режиме TUN: ", "A VPN or proxy in TUN mode is running: ") + tun +
+                    L.T(".\n\nПодбор проверяет сайты из ZapretGUI.exe и curl.exe. Если VPN пропускает их через себя, «работают» все стратегии и результат неверный.\n\n" +
+                        "Добавьте ZapretGUI.exe и curl.exe в исключения VPN (как браузер) или выключите VPN на время подбора.",
+                        ".\n\nThe test checks sites from ZapretGUI.exe and curl.exe. If the VPN routes them, every strategy “works” and the result is wrong.\n\n" +
+                        "Exclude ZapretGUI.exe and curl.exe in the VPN (like your browser) or turn the VPN off while testing."),
+                    L.T("Подбор стратегии", "Find a strategy"), MessageBoxImage.Warning,
+                    L.T("Отмена", "Cancel"), L.T("Исключения настроены, не спрашивать", "Exclusions are set, don't ask"), L.T("Продолжить", "Continue"));
+                if (c <= 0) return;
+                if (c == 1) { Diag.AcceptTunnel(tun); Journal.Add(L.T("VPN «", "VPN “") + tun + L.T("»: исключения настроены, предупреждение отключено", "”: exclusions set, warning off")); }
+            }
             FlowTest.RestoreLeftoverIpset(z);   // прошлый тест DPI прервался — вернуть IPSet
             var targets = FlowTest.LoadTargets(z);
             var setup = new PickSetupW(this, strategies, targets.Count, FlowTest.TargetsFromFile(z), preselect, QuickList(), () => EditTargets());
@@ -80,8 +104,15 @@ namespace ZapretGui
                             UpdateUi();
                         });
                         var res = new PickResult { Name = name, Mode = testMode };
-                        try { z.Start(name, false); }   // Start сам ждёт, пока winws поднимется
-                        catch { res.Failed = true; }
+                        // Start сам ждёт, пока winws поднимется. Не поднялся — ещё раз через 2 с (прошлый winws мог не успеть отпустить драйвер),
+                        // и если снова нет — причина в журнал, чтобы «не запустилась» было объяснимо.
+                        try { z.Start(name, false); }
+                        catch
+                        {
+                            Thread.Sleep(2000);
+                            try { z.Start(name, false); }
+                            catch (Exception ex2) { res.Failed = true; Journal.Add(L.T("Подбор: «", "Test: “") + name + L.T("» не запустилась — ", "” did not start — ") + ex2.Message); }
+                        }
                         if (!res.Failed)
                         {
                             if (testMode == "dpi") FlowTest.RunDpi(res, dpiTargets, payload, () => cancelPick);
@@ -123,7 +154,7 @@ namespace ZapretGui
             if (!IsVisible && results.Count > 0)
             {
                 if (!partial) PickHistory.Save(results);
-                var rk = PickResult.Rank(results);
+                var rk = PickResult.Rank(results, prev);
                 var bst = rk.FirstOrDefault(r => r.Works);
                 FlowTest.SaveReport(z, results, bst);
                 Journal.Add(L.T("Подбор завершён в фоне", "Strategy test finished in the background") + (bst != null ? L.T(", лучшая — ", ", best — ") + bst.Name : L.T(", рабочих нет", ", none worked")));
@@ -136,7 +167,7 @@ namespace ZapretGui
             }
             var past = PickHistory.Load();
             if (!partial && results.Count > 0) PickHistory.Save(results);
-            var ranked = PickResult.Rank(results);
+            var ranked = PickResult.Rank(results, prev);
             var best = ranked.FirstOrDefault(r => r.Works);
             // отчёт в utils\test results — как у Flowseal
             string report = results.Count > 0 ? FlowTest.SaveReport(z, results, best) : null;

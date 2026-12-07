@@ -41,7 +41,7 @@ namespace ZapretGui
                 new[] { L.T("Безопасно ли это?", "Is it safe?"),
                         L.T("Программа ничего не отправляет о вас. Она только запускает zapret от Flowseal и проверяет, открываются ли сайты. Код открыт на GitHub.",
                             "The app sends nothing about you. It only runs zapret by Flowseal and checks whether sites open. The code is open on GitHub.") },
-                new[] { L.T("Антивирус ругается на winws.exe или WinDivert", "My antivirus complains about winws.exe or WinDivert"),
+                new[] { L.T("Антивирус ругается на winws или WinDivert", "My antivirus complains about winws or WinDivert"),
                         L.T("Это частая ложная тревога: WinDivert перехватывает трафик, как и вирусы. Добавьте папку zapret в исключения антивируса.",
                             "A common false alarm: WinDivert intercepts traffic, like malware does. Add the zapret folder to the antivirus exclusions.") },
                 new[] { L.T("Как удалить всё?", "How do I remove everything?"),

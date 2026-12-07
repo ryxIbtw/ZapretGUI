@@ -213,7 +213,7 @@ namespace ZapretGui
             catch (Exception ex) { Toast(ex.Message, true); return 0; }
         }
 
-        void CheckSite() { new CheckSiteW(this).ShowDialog(); }
+        void CheckSite() { if (Full) { Navigate("sites"); return; } new CheckSiteW(this).ShowDialog(); }
 
         // ---------- автообновление списка IPSet раз в неделю ----------
 
@@ -227,8 +227,10 @@ namespace ZapretGui
             DateTime last;
             if (DateTime.TryParse(Prefs.Get("IpsetUpdated", ""), CultureInfo.InvariantCulture, DateTimeStyles.None, out last) && (DateTime.Now - last).TotalDays < 7) return;
             Prefs.Set("IpsetUpdated", DateTime.Now.ToString("s", CultureInfo.InvariantCulture));
-            RunOp(L.T("Обновление списка IPSet…", "Updating the IPSet list…"), false, z.UpdateIpset,
-                () => Journal.Add(L.T("Список IPSet обновлён автоматически (раз в неделю)", "IPSet list updated automatically (weekly)")));
+            bool active = false;
+            RunOp(L.T("Обновление списка IPSet…", "Updating the IPSet list…"), false, () => { active = z.UpdateIpset(); },
+                () => Journal.Add(active ? L.T("Список IPSet обновлён автоматически (раз в неделю)", "IPSet list updated automatically (weekly)")
+                                         : L.T("Список IPSet обновлён про запас (раз в неделю); режим IPSet не менялся", "IPSet list refreshed for later (weekly); IPSet mode unchanged")));
         }
     }
 

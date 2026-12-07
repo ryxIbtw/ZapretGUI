@@ -48,7 +48,25 @@ namespace ZapretGui
         // Как у Flowseal: больше всего успешных проверок, при равенстве — больше ответов на пинг.
         // Если и это равно — вперёд та, что заметно (в SpeedMargin раз) быстрее; близкие по скорости остаются
         // в порядке списка zapret, неудачный замер скорости — в конце равных. Старые результаты (до 2.1) — по прежнему правилу.
-        public static List<PickResult> Rank(IEnumerable<PickResult> list)
+        public static List<PickResult> Rank(IEnumerable<PickResult> list) { return Rank(list, null); }
+
+        // preferred — стратегия, которая стояла до подбора. Если у неё столько же успешных проверок, сколько у первой,
+        // она и идёт первой: менять рабочую стратегию на равную незачем.
+        // Пинг здесь не сравнивается: пинг (ICMP) не проходит через zapret, и один пропавший ответ — случайность сети, а не стратегии.
+        public static List<PickResult> Rank(IEnumerable<PickResult> list, string preferred)
+        {
+            var res = RankCore(list);
+            if (preferred == null || res.Count < 2 || !res[0].IsNew) return res;
+            var p = res.FirstOrDefault(r => r.Name == preferred);
+            if (p != null && p != res[0] && !p.Failed && p.Ok == res[0].Ok)
+            {
+                res.Remove(p);
+                res.Insert(0, p);
+            }
+            return res;
+        }
+
+        static List<PickResult> RankCore(IEnumerable<PickResult> list)
         {
             var all = list.ToList();
             if (all.Any(r => r.IsNew))

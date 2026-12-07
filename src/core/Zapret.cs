@@ -29,7 +29,10 @@ namespace ZapretGui
 
         static readonly UTF8Encoding Utf8NoBom = new UTF8Encoding(false);
 
-        public readonly string Root, Bin, Lists, Utils;
+        public readonly string Root, Bin, Lists, Utils, Lua;
+
+        // Имена процесса обхода: winws — zapret 1.x, winws2 — zapret 2.x (ядро zapret2).
+        public static readonly string[] ProcessNames = { "winws", "winws2" };
 
         public Zapret(string root)
         {
@@ -37,6 +40,7 @@ namespace ZapretGui
             Bin = Path.Combine(Root, "bin");
             Lists = Path.Combine(Root, "lists");
             Utils = Path.Combine(Root, "utils");
+            Lua = Path.Combine(Root, "lua");
         }
 
         public static bool IsValidRoot(string dir)
@@ -46,7 +50,15 @@ namespace ZapretGui
             catch { return false; }
         }
 
-        public string Winws { get { return Path.Combine(Bin, "winws.exe"); } }
+        // zapret 2.x: в bin лежит winws2.exe (с ним — папка lua). Иначе — старый zapret 1.x с winws.exe.
+        public bool IsV2 { get { return File.Exists(Path.Combine(Bin, "winws2.exe")); } }
+        public string Winws { get { return Path.Combine(Bin, IsV2 ? "winws2.exe" : "winws.exe"); } }
+
+        // Все процессы обхода (winws и winws2).
+        public static Process[] WinwsProcesses()
+        {
+            return ProcessNames.SelectMany(n => Process.GetProcessesByName(n)).ToArray();
+        }
 
         // Версия из service.bat. Файл перечитывается только если он изменился (окно спрашивает версию каждые 2 секунды).
         DateTime versionStamp; string versionCache;
@@ -79,38 +91,57 @@ namespace ZapretGui
                 .ToList();
         }
 
-        // Достаёт аргументы winws.exe из .bat-файла стратегии и подставляет переменные.
-        public string BuildArgs(string strategy)
+        static readonly Regex ExeRx = new Regex(@"winws2?\.exe", RegexOptions.IgnoreCase);
+
+        // Достаёт аргументы winws.exe / winws2.exe из .bat-файла стратегии и подставляет переменные.
+        public string BuildArgs(string strategy) { string exe; return BuildArgs(strategy, out exe); }
+
+        // exe — имя программы, которую запускает стратегия: winws.exe (zapret 1.x) или winws2.exe (zapret 2.x).
+        public string BuildArgs(string strategy, out string exe)
         {
-            string path = Path.Combine(Root, strategy + ".bat");
+            return ParseArgs(File.ReadAllLines(Path.Combine(Root, strategy + ".bat"), Encoding.UTF8), out exe);
+        }
+
+        // Разбор так же, как в service.bat: команда начинается со строки с winws(2).exe и продолжается, пока строка
+        // кончается на ^. Пустые строки внутри команды пропускаются (в zapret 2.x они стоят между частями команды).
+        public string ParseArgs(IEnumerable<string> lines, out string exe)
+        {
             var sb = new StringBuilder();
             bool capture = false;
-            foreach (string raw in File.ReadAllLines(path, Encoding.UTF8))
+            exe = null;
+            foreach (string raw in lines)
             {
-                if (!capture && raw.IndexOf("winws.exe", StringComparison.OrdinalIgnoreCase) >= 0) capture = true;
-                if (!capture) continue;
-                string line = raw.TrimEnd();
+                string line = raw.Trim();
+                if (!capture)
+                {
+                    if (line.StartsWith("::") || line.StartsWith("rem ", StringComparison.OrdinalIgnoreCase)) continue;
+                    var m = ExeRx.Match(line);
+                    if (!m.Success) continue;
+                    exe = m.Value.ToLowerInvariant();
+                    line = line.Substring(m.Index + m.Length);
+                    if (line.StartsWith("\"")) line = line.Substring(1);
+                    capture = true;
+                }
+                else if (line.Length == 0) continue;
                 bool cont = line.EndsWith("^");
                 if (cont) line = line.Substring(0, line.Length - 1);
                 sb.Append(line).Append(' ');
                 if (!cont) break;
             }
+            if (!capture) throw new Exception(L.T("В файле стратегии не найден запуск winws.exe или winws2.exe", "No winws.exe or winws2.exe launch found in the strategy file"));
             string s = sb.ToString();
-            int i = s.IndexOf("winws.exe\"", StringComparison.OrdinalIgnoreCase);
-            if (i >= 0) s = s.Substring(i + 10);
-            else
-            {
-                i = s.IndexOf("winws.exe", StringComparison.OrdinalIgnoreCase);
-                if (i < 0) throw new Exception(L.T("В файле стратегии не найден запуск winws.exe", "winws.exe launch not found in the strategy file"));
-                s = s.Substring(i + 9);
-            }
 
             var vars = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             vars["BIN"] = Bin + "\\";
             vars["LISTS"] = Lists + "\\";
+            vars["LUA"] = Lua + "\\";
             vars["GameFilter"] = GameMode == "udp" ? GameUdp : (GameMode == "disabled" ? "12" : GameTcp);
             vars["GameFilterTCP"] = (GameMode == "all" || GameMode == "tcp") ? GameTcp : "12";
             vars["GameFilterUDP"] = (GameMode == "all" || GameMode == "udp") ? GameUdp : "12";
+            string wsOptions, wsProfile;
+            YoutubeWsArgs(out wsOptions, out wsProfile);
+            vars["YoutubeWSOptions"] = wsOptions;
+            vars["YoutubeWSProfile"] = wsProfile;
 
             s = s.Replace("%%", "\u0001");
             s = s.Replace("%~dp0", Root + "\\");
@@ -125,11 +156,11 @@ namespace ZapretGui
 
         // ---------- Состояние ----------
 
-        public bool IsRunning() { return Process.GetProcessesByName("winws").Length > 0; }
+        public bool IsRunning() { return WinwsProcesses().Length > 0; }
 
         public bool IsPidRunning(int pid)
         {
-            return Process.GetProcessesByName("winws").Any(p => p.Id == pid);
+            return WinwsProcesses().Any(p => p.Id == pid);
         }
 
         public bool ServiceInstalled()
@@ -148,14 +179,22 @@ namespace ZapretGui
         // Возвращает PID процесса (или 0 при запуске службой).
         public int Start(string strategy, bool asService)
         {
-            if (!File.Exists(Winws)) throw new Exception(L.T("Не найден bin\\winws.exe", "bin\\winws.exe not found"));
-            string args = BuildArgs(strategy);
+            string exeName;
+            string args = BuildArgs(strategy, out exeName);
+            string exe = Path.Combine(Bin, exeName);
+            if (!File.Exists(exe)) throw new Exception(L.T("Не найден bin\\", "Not found: bin\\") + exeName +
+                (exeName == "winws.exe" && IsV2 ? L.T(". Эта стратегия от старого zapret 1.x — выберите другую.", ". This strategy is from the old zapret 1.x — pick another one.") : ""));
             StopAll(false);
             EnsureUserLists();
-            Run("netsh.exe", "interface tcp set global timestamps=enabled");
-            if (asService) { InstallService(strategy, args); return 0; }
+            if (HasYoutubeWs && !File.Exists(YoutubeWsFile)) YoutubeWsMode = "ws-disorder";   // как service.bat: файла нет — создаётся с режимом по умолчанию
+            if (Diag.TcpTimestamps() != true)   // как service.bat: включать, только если выключены
+            {
+                Run("netsh.exe", "interface tcp set global timestamps=enabled");
+                Journal.Add(L.T("Включены метки времени TCP (нужны стратегиям zapret)", "TCP timestamps enabled (zapret strategies need them)"));
+            }
+            if (asService) { InstallService(strategy, exe, args); return 0; }
 
-            var psi = new ProcessStartInfo(Winws, args)
+            var psi = new ProcessStartInfo(exe, args)
             {
                 WorkingDirectory = Bin,
                 UseShellExecute = false,
@@ -169,17 +208,17 @@ namespace ZapretGui
                 int code = p.ExitCode;
                 // запустить ещё раз, уже с чтением вывода, — чтобы узнать причину (обычный запуск вывод не читает:
                 // winws работает долго, и читать его вывод всё время незачем)
-                string output = ProbeWinwsError(args);
+                string output = ProbeWinwsError(exe, args);
                 throw new Exception(ExplainWinws(code, output));
             }
             return p.Id;
         }
 
-        string ProbeWinwsError(string args)
+        string ProbeWinwsError(string exe, string args)
         {
             try
             {
-                var psi = new ProcessStartInfo(Winws, args)
+                var psi = new ProcessStartInfo(exe, args)
                 {
                     WorkingDirectory = Bin, UseShellExecute = false, CreateNoWindow = true,
                     RedirectStandardOutput = true, RedirectStandardError = true,
@@ -214,6 +253,9 @@ namespace ZapretGui
             else if (o.Contains("file") && (o.Contains("not found") || o.Contains("cannot open") || o.Contains("can't open")))
                 why = L.T("Стратегия ссылается на файл, которого нет (список или fake-файл). Попробуйте другую стратегию или обновите zapret.",
                           "The strategy refers to a missing file (list or fake file). Try another strategy or update zapret.");
+            else if (o.Contains("lua"))
+                why = L.T("Ошибка в lua-скрипте стратегии. Проверьте папку lua в zapret (не удалил ли её антивирус) или обновите zapret.",
+                          "A Lua script of the strategy failed. Check the lua folder in zapret (an antivirus may have removed it) or update zapret.");
             else if (o.Contains("invalid") || o.Contains("unknown option") || o.Contains("unrecognized"))
                 why = L.T("В стратегии есть параметр, который эта версия winws не понимает. Обновите zapret или выберите другую стратегию.",
                           "The strategy has an option this winws version doesn't understand. Update zapret or pick another strategy.");
@@ -225,13 +267,13 @@ namespace ZapretGui
                 var lines = output.Replace("\r", "").Split('\n').Where(l => l.Trim() != "").ToList();
                 if (lines.Count > 0) last = "\n" + L.T("Сообщение winws: ", "winws says: ") + lines[lines.Count - 1].Trim();
             }
-            return L.T("winws.exe сразу завершился (код " + code + "). ", "winws.exe exited immediately (code " + code + "). ") + why + last;
+            return L.T("winws сразу завершился (код " + code + "). ", "winws exited immediately (code " + code + "). ") + why + last;
         }
 
         public void StopAll(bool full)
         {
             RemoveService();
-            foreach (var p in Process.GetProcessesByName("winws"))
+            foreach (var p in WinwsProcesses())
             {
                 try { p.Kill(); p.WaitForExit(3000); } catch { }
             }
@@ -244,9 +286,10 @@ namespace ZapretGui
             Run("sc.exe", "stop WinDivert14"); Run("sc.exe", "delete WinDivert14");
         }
 
-        void InstallService(string strategy, string args)
+        // Пути в аргументах — полные (C:\zapret\lua\…), поэтому службе не важна рабочая папка (у служб это System32).
+        void InstallService(string strategy, string exe, string args)
         {
-            string binPath = "\"" + Winws + "\" " + args;
+            string binPath = "\"" + exe + "\" " + args;
             IntPtr scm = OpenSCManager(null, null, 0xF003F);
             if (scm == IntPtr.Zero) throw new Exception(L.T("Нет доступа к диспетчеру служб (нужны права администратора)", "No access to the service manager (administrator rights required)"));
             try
@@ -386,6 +429,131 @@ namespace ZapretGui
             return true;
         }
 
+        // ---------- YouTube WS (zapret 2.x) ----------
+        // Отдельный профиль для серверов видео googlevideo.com: чинит загрузку видео ценой скорости.
+        // Режимы и шаблоны берутся из service.bat (как их там описал Flowseal), если разобрать не вышло — встроенная копия из 2.0.0.
+
+        public class WsMode { public string Name, Actions = "", Extra = ""; }
+
+        const string WsOptionsBuiltIn = "--wf-tcp-empty=1 --ipcache-hostname=1 --lua-init=@\"..\\lua\\wssize-compensate.lua\" --lua-init=@\"..\\lua\\wssize-retry.lua\"";
+        const string WsProfileBuiltIn = "--name=GooglevideoWS --filter-tcp=443 --hostlist-domains=googlevideo.com --payload=all --in-range=-s1 --lua-desync=wssize_first_retry " +
+            "--lua-desync=wssize_compensate --in-range=x --lua-desync=wssize:wsize=1:scale=1 --payload=tls_client_hello %YoutubeWSActions% --new";
+        static readonly WsMode[] WsModesBuiltIn = {
+            new WsMode { Name = "disabled" },
+            new WsMode { Name = "ws-fake", Actions = "--lua-desync=fake:blob=gz:tcp_seq=-10000:tcp_ack=-66000:ip_id=zero:repeats=5 --lua-desync=multidisorder:pos=1,midsld:ip_id=zero", Extra = "--blob=gz:0x00000000" },
+            new WsMode { Name = "ws-disorder", Actions = "--lua-desync=multidisorder:pos=1,midsld-1:ip_id=zero" },
+            new WsMode { Name = "ws-disorder2", Actions = "--lua-desync=multidisorder:pos=1,sld+2,midsld+2,endhost-3:ip_id=zero" },
+        };
+        static readonly Regex WsModeRx = new Regex("^call\\s+:youtube_ws_mode\\s+([A-Za-z][A-Za-z0-9-]*)(?:\\s+\"([^\"]*)\")?(?:\\s+\"([^\"]*)\")?\\s*$", RegexOptions.IgnoreCase);
+
+        public string YoutubeWsFile { get { return Path.Combine(Utils, "youtube_ws.enabled"); } }
+
+        // service.bat перечитывается, только если он изменился (окно спрашивает состояние каждые 2 секунды).
+        DateTime wsStamp; bool wsHas; List<WsMode> wsModes; string wsOpt, wsProf;
+
+        void LoadWs()
+        {
+            string f = Path.Combine(Root, "service.bat");
+            DateTime t = DateTime.MinValue;
+            try { t = File.GetLastWriteTimeUtc(f); } catch { }
+            if (wsModes != null && t == wsStamp) return;
+            try { wsHas = File.ReadAllText(f).IndexOf(":youtube_ws_mode", StringComparison.OrdinalIgnoreCase) >= 0; } catch { wsHas = false; }
+            wsModes = ParseWsModes(f, out wsOpt, out wsProf);
+            wsStamp = t;
+        }
+
+        // В этой версии zapret есть режим YouTube WS (он описан в service.bat).
+        public bool HasYoutubeWs { get { LoadWs(); return wsHas; } }
+
+        // Режимы и шаблоны из service.bat (или встроенные).
+        public List<WsMode> YoutubeWsModes() { LoadWs(); return wsModes; }
+
+        public List<WsMode> YoutubeWsModes(out string optionsTemplate, out string profileTemplate)
+        {
+            LoadWs();
+            optionsTemplate = wsOpt; profileTemplate = wsProf;
+            return wsModes;
+        }
+
+        static List<WsMode> ParseWsModes(string serviceBat, out string optionsTemplate, out string profileTemplate)
+        {
+            var modes = new List<WsMode>();
+            optionsTemplate = null; profileTemplate = null;
+            try
+            {
+                foreach (string raw in File.ReadAllLines(serviceBat, Encoding.UTF8))
+                {
+                    string line = raw.Trim();
+                    var m = WsModeRx.Match(line);
+                    if (m.Success) { modes.Add(new WsMode { Name = m.Groups[1].Value.ToLowerInvariant(), Actions = m.Groups[2].Value, Extra = m.Groups[3].Value }); continue; }
+                    string v = SetValue(line, "YoutubeWSOptions");
+                    if (v != null && optionsTemplate == null) optionsTemplate = v;
+                    v = SetValue(line, "YoutubeWSProfile");
+                    if (v != null && profileTemplate == null) profileTemplate = v;
+                }
+            }
+            catch { }
+            if (modes.Count == 0 || optionsTemplate == null || profileTemplate == null || optionsTemplate == "" || profileTemplate == "")
+            {
+                optionsTemplate = WsOptionsBuiltIn; profileTemplate = WsProfileBuiltIn;
+                return WsModesBuiltIn.ToList();
+            }
+            return modes;
+        }
+
+        // Значение из строки вида  set "NAME=value"  (строки «if defined … set …» не подходят — у них другое начало).
+        static string SetValue(string line, string name)
+        {
+            string head = "set \"" + name + "=";
+            if (!line.StartsWith(head, StringComparison.OrdinalIgnoreCase)) return null;
+            int end = line.LastIndexOf('"');
+            return end <= head.Length - 1 ? null : line.Substring(head.Length, end - head.Length);
+        }
+
+        // Выбранный режим. Файла нет — ws-disorder (как у Flowseal); неизвестный режим — disabled.
+        public string YoutubeWsMode
+        {
+            get
+            {
+                string req = "ws-disorder";
+                try
+                {
+                    if (File.Exists(YoutubeWsFile))
+                    {
+                        req = null;
+                        foreach (string l in File.ReadAllLines(YoutubeWsFile))
+                        {
+                            var m = Regex.Match(l.Trim(), "^mode=([a-z][a-z0-9-]*)$", RegexOptions.IgnoreCase);
+                            if (m.Success) req = m.Groups[1].Value.ToLowerInvariant();
+                        }
+                    }
+                }
+                catch { }
+                return YoutubeWsModes().Any(x => x.Name == req) ? req : "disabled";
+            }
+            set
+            {
+                Directory.CreateDirectory(Utils);
+                File.WriteAllText(YoutubeWsFile, "mode=" + value + "\r\n", Utf8NoBom);
+            }
+        }
+
+        // Что подставить вместо %YoutubeWSOptions% и %YoutubeWSProfile%. Пути к lua — полные.
+        public void YoutubeWsArgs(out string options, out string profile)
+        {
+            options = ""; profile = "";
+            if (!HasYoutubeWs) return;
+            string optT, profT;
+            var modes = YoutubeWsModes(out optT, out profT);
+            string name = YoutubeWsMode;
+            var mode = modes.FirstOrDefault(x => x.Name == name);
+            if (mode == null || mode.Name == "disabled") return;
+            string luaRel = "..\\lua\\";
+            options = optT.Replace(luaRel, Lua + "\\");
+            if (mode.Extra != "") options += " " + mode.Extra;
+            profile = profT.Replace("%YoutubeWSActions%", mode.Actions).Replace(luaRel, Lua + "\\");
+        }
+
         // ---------- IPSet ----------
 
         string IpsetFile { get { return Path.Combine(Lists, "ipset-all.txt"); } }
@@ -423,12 +591,33 @@ namespace ZapretGui
             ipsetCache = null;
         }
 
-        public void UpdateIpset()
+        // Скачивает свежий список IPSet. Режим не меняется: если IPSet сейчас «Выкл» или «Все IP» (в zapret 2.0 он по умолчанию выключен),
+        // список кладётся про запас в ipset-all.txt.backup и включится, когда человек выберет «По списку».
+        // true — новый список уже работает, false — лежит про запас.
+        public bool UpdateIpset()
         {
             string text = Download(IpsetUrl, 20000);
-            if (string.IsNullOrWhiteSpace(text)) throw new Exception(L.T("Получен пустой список", "Received an empty list"));
-            File.WriteAllText(IpsetFile, text, Utf8NoBom);
+            if (!LooksLikeIpList(text)) throw new Exception(L.T("Скачанный список не похож на список IP-адресов — оставлен прежний", "The downloaded list doesn't look like an IP list — the old one is kept"));
+            bool active = IpsetMode() == "loaded";
+            File.WriteAllText(active ? IpsetFile : IpsetFile + ".backup", text, Utf8NoBom);
             ipsetCache = null;
+            return active;
+        }
+
+        static readonly Regex IpLineRx = new Regex(@"^(\d{1,3}(\.\d{1,3}){3}(/\d{1,2})?|[0-9a-fA-F:]*:[0-9a-fA-F:.]*(/\d{1,3})?)$");
+
+        // Почти все непустые строки — адреса или подсети (IPv4 или IPv6); комментарии # не считаются.
+        public static bool LooksLikeIpList(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return false;
+            int ok = 0, bad = 0;
+            foreach (string raw in text.Split('\n'))
+            {
+                string l = raw.Trim();
+                if (l == "" || l.StartsWith("#")) continue;
+                if (IpLineRx.IsMatch(l)) ok++; else bad++;
+            }
+            return ok > 0 && bad <= ok / 50;
         }
 
         // ---------- Fake-файлы ----------
@@ -480,37 +669,96 @@ namespace ZapretGui
 
         public string RemoteVersion() { return Download(VersionUrl, 7000).Trim(); }
 
-        public string LatestRelease(out string zipUrl)
+        // Последний релиз Flowseal: номер, ссылка на zip и его SHA256 из GitHub (поле digest; null — GitHub его не дал).
+        public string LatestRelease(out string zipUrl) { string sha; return LatestRelease(out zipUrl, out sha); }
+
+        public string LatestRelease(out string zipUrl, out string sha256)
         {
             var rel = Json.Obj(Download(ReleaseApi, 10000));
             string tag = Json.Str(rel, "tag_name");
-            zipUrl = null;
+            zipUrl = null; sha256 = null;
             foreach (var a in Json.Arr(rel, "assets"))
             {
                 string url = Json.Str(a, "browser_download_url");
-                if (url != null && url.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)) { zipUrl = url; break; }
+                if (url != null && url.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+                {
+                    zipUrl = url;
+                    sha256 = DigestSha256(Json.Str(a, "digest"));
+                    break;
+                }
             }
             if (tag == null || zipUrl == null) throw new Exception(L.T("Не удалось получить данные о релизе", "Could not read release info"));
             return tag.Trim();
         }
 
-        // Первый запуск без zapret: скачать последний релиз Flowseal и распаковать в папку dir.
+        // «sha256:abcd…» → «abcd…» (64 знака), иначе null.
+        public static string DigestSha256(string digest)
+        {
+            var m = Regex.Match(digest ?? "", "^sha256:([0-9a-fA-F]{64})$");
+            return m.Success ? m.Groups[1].Value.ToLowerInvariant() : null;
+        }
+
+        // Временная папка для скачивания — внутри папки zapret и сразу с правами «только администраторы и SYSTEM».
+        // Не в %TEMP%: туда может писать любая программа, и она успела бы подменить файлы между распаковкой и копированием.
+        static string NewWorkDir(string parent)
+        {
+            Directory.CreateDirectory(parent);
+            for (int i = 0; ; i++)
+            {
+                string d = Path.Combine(parent, ".zapretgui-tmp-" + Guid.NewGuid().ToString("N").Substring(0, 12));
+                if (Directory.Exists(d) || File.Exists(d)) { if (i > 5) throw new Exception("tmp"); continue; }
+                var sec = new System.Security.AccessControl.DirectorySecurity();
+                FolderAcl.HardenRoot(sec);
+                Directory.CreateDirectory(d, sec);
+                return d;
+            }
+        }
+
+        // Скачать zip (сверив SHA256, если он известен), распаковать в work\x и вернуть папку внутри архива, где лежит service.bat.
+        static string DownloadRelease(string zipUrl, string sha256, string work)
+        {
+            string zip = Path.Combine(work, "release.zip");
+            ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072;
+            using (var wc = new WebClient()) { wc.Headers["User-Agent"] = "ZapretGUI"; wc.DownloadFile(zipUrl, zip); }
+            if (sha256 != null && SelfUpdate.FileSha256(zip) != sha256)
+                throw new Exception(L.T("Контрольная сумма скачанного zapret не совпала с той, что указана на GitHub, — установка отменена", "The checksum of the downloaded zapret does not match the one on GitHub — cancelled"));
+            string ex = Path.Combine(work, "x");
+            System.IO.Compression.ZipFile.ExtractToDirectory(zip, ex);
+            string src = FindRootIn(ex, 3);
+            if (src == null) throw new Exception(L.T("В архиве нет service.bat", "service.bat not found in the archive"));
+            CheckSupported(src);
+            return src;
+        }
+
+        // Понимает ли программа эту версию zapret: хотя бы одна стратегия разбирается и её winws лежит в bin.
+        // Иначе (например, когда-нибудь выйдет zapret 3 с другим форматом) — не ставить, чтобы не сломать работающий обход.
+        public static void CheckSupported(string dir)
+        {
+            var nz = new Zapret(dir);
+            foreach (string s in nz.Strategies())
+            {
+                try
+                {
+                    string exe;
+                    nz.BuildArgs(s, out exe);
+                    if (File.Exists(Path.Combine(nz.Bin, exe))) return;
+                }
+                catch { }
+            }
+            throw new Exception(L.T("Эту версию zapret ZapretGUI пока не понимает. Сначала обновите ZapretGUI. Обход остался как был.",
+                                    "ZapretGUI doesn't understand this zapret version yet. Update ZapretGUI first. The bypass is unchanged."));
+        }
+
+        // Первый запуск без zapret (или восстановление пропавших файлов): скачать последний релиз Flowseal в папку dir.
+        // Уже лежащие в папке файлы не перезаписываются.
         public static void InstallFresh(string dir)
         {
-            string url;
-            new Zapret(dir).LatestRelease(out url);
-            string tmp = Path.Combine(Path.GetTempPath(), "zapretgui-install-" + Guid.NewGuid().ToString("N"));
-            Directory.CreateDirectory(tmp);
+            string url, sha;
+            new Zapret(dir).LatestRelease(out url, out sha);
+            string work = NewWorkDir(dir);
             try
             {
-                string zip = Path.Combine(tmp, "release.zip");
-                ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072;
-                using (var wc = new WebClient()) { wc.Headers["User-Agent"] = "ZapretGUI"; wc.DownloadFile(url, zip); }
-                string ex = Path.Combine(tmp, "x");
-                System.IO.Compression.ZipFile.ExtractToDirectory(zip, ex);
-                string src = FindRootIn(ex, 3);
-                if (src == null) throw new Exception(L.T("В архиве нет service.bat", "service.bat not found in the archive"));
-                Directory.CreateDirectory(dir);
+                string src = DownloadRelease(url, sha, work);
                 foreach (string f in Directory.GetFiles(src, "*", SearchOption.AllDirectories))
                 {
                     string rel = f.Substring(src.Length).TrimStart('\\');
@@ -519,29 +767,22 @@ namespace ZapretGui
                     if (!File.Exists(dst)) File.Copy(f, dst);   // ничего уже лежащего в папке не перезаписываем
                 }
             }
-            finally { try { Directory.Delete(tmp, true); } catch { } }
+            finally { try { Directory.Delete(work, true); } catch { } }
         }
+
+        public void UpdateFrom(string zipUrl) { UpdateFrom(zipUrl, null); }
 
         // Скачивает zip релиза и раскладывает поверх текущей папки,
         // сохраняя пользовательские списки, настройки и активные fake-файлы.
-        // Обход перед вызовом должен быть остановлен.
-        public void UpdateFrom(string zipUrl)
+        // Обход перед вызовом должен быть остановлен. Возвращает перенесённые свои стратегии (если формат zapret сменился).
+        public List<string> UpdateFrom(string zipUrl, string sha256)
         {
-            string tmp = Path.Combine(Path.GetTempPath(), "zapretgui-update-" + Guid.NewGuid().ToString("N"));
-            Directory.CreateDirectory(tmp);
+            var movedCustom = new List<string>();
+            string work = NewWorkDir(Root);
             try
             {
-                string zip = Path.Combine(tmp, "release.zip");
-                ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072;
-                using (var wc = new WebClient())
-                {
-                    wc.Headers["User-Agent"] = "ZapretGUI";
-                    wc.DownloadFile(zipUrl, zip);
-                }
-                string ex = Path.Combine(tmp, "x");
-                System.IO.Compression.ZipFile.ExtractToDirectory(zip, ex);
-                string src = FindRootIn(ex, 3);
-                if (src == null) throw new Exception(L.T("В архиве нет service.bat", "service.bat not found in the archive"));
+                string src = DownloadRelease(zipUrl, sha256, work);
+                bool toV2 = !IsV2 && File.Exists(Path.Combine(src, @"bin\winws2.exe"));
 
                 var keep = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
                 Action<string> save = rel =>
@@ -553,6 +794,7 @@ namespace ZapretGui
                 save(@"lists\ipset-all.txt");
                 save(@"lists\ipset-all.txt.backup");
                 save(@"utils\game_filter.enabled");
+                save(@"utils\youtube_ws.enabled");
                 foreach (string f in FilesIn(Bin, "ACTIVE_*.bin")) save(Path.Combine("bin", Path.GetFileName(f)));
                 var flags = new HashSet<string>(FilesIn(Utils, "*.enabled").Select(f => Path.GetFileName(f)), StringComparer.OrdinalIgnoreCase);
 
@@ -560,13 +802,20 @@ namespace ZapretGui
                 var newBats = new HashSet<string>(Directory.GetFiles(src, "*.bat").Select(f => Path.GetFileName(f)), StringComparer.OrdinalIgnoreCase);
                 string oldVer = LocalVersion;
                 string archive = Path.Combine(Root, "old-strategies", "v" + (oldVer == "" ? "unknown" : oldVer));
-                foreach (string f in Directory.GetFiles(Root, "general*.bat"))
+                foreach (string f in Directory.GetFiles(Root, "*.bat"))
                 {
-                    if (newBats.Contains(Path.GetFileName(f))) continue;
-                    // свои стратегии (созданные в программе) остаются на месте
-                    try { if (File.ReadAllText(f).Contains(":: ZapretGUI-custom")) continue; } catch { }
-                    Directory.CreateDirectory(archive);
-                    File.Move(f, FreeName(archive, Path.GetFileName(f)));
+                    string fn = Path.GetFileName(f);
+                    if (fn.StartsWith("service", StringComparison.OrdinalIgnoreCase) || newBats.Contains(fn)) continue;
+                    bool custom = false;
+                    try { custom = File.ReadAllText(f).Contains(":: ZapretGUI-custom"); } catch { }
+                    if (!custom && !fn.StartsWith("general", StringComparison.OrdinalIgnoreCase)) continue;   // чужие .bat не трогаем
+                    // свои стратегии (созданные в программе) остаются на месте — кроме перехода на zapret 2:
+                    // там другой формат (winws2, --lua-desync), и старые свои стратегии уже не запустятся
+                    if (custom && !toV2) continue;
+                    string dst = custom ? archive + "-custom" : archive;
+                    Directory.CreateDirectory(dst);
+                    File.Move(f, FreeName(dst, fn));
+                    if (custom) movedCustom.Add(Path.GetFileNameWithoutExtension(fn));
                 }
 
                 CopyDir(src, Root);
@@ -575,8 +824,10 @@ namespace ZapretGui
                 foreach (string f in FilesIn(Utils, "*.enabled"))
                     if (!flags.Contains(Path.GetFileName(f))) File.Delete(f);
                 ipsetCache = null;
+                wsModes = null;
             }
-            finally { try { Directory.Delete(tmp, true); } catch { } }
+            finally { try { Directory.Delete(work, true); } catch { } }
+            return movedCustom;
         }
 
         // Путь в папке dir, не занятый другим файлом: «name.bat», «name (2).bat», «name (3).bat»…

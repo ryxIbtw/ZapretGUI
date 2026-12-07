@@ -214,7 +214,7 @@ namespace ZapretGui
                 if (banner.Visibility == Visibility.Visible)
                 {
                     banner.Visibility = Visibility.Collapsed;
-                    if (rootGrid != null) rootGrid.Height = Ht;
+                    if (rootGrid != null && !Full) rootGrid.Height = Ht;
                 }
                 bannerPriority = int.MaxValue;
                 return;
@@ -231,7 +231,7 @@ namespace ZapretGui
             banner.Background = new SolidColorBrush(W.A(c, Theme.IsLight ? 0.10 : 0.12));
             banner.BorderBrush = new SolidColorBrush(W.A(c, 0.35));
             banner.Visibility = Visibility.Visible;
-            if (rootGrid != null) rootGrid.Height = Ht + BannerSpace;
+            if (rootGrid != null && !Full) rootGrid.Height = Ht + BannerSpace;
         }
     }
 }

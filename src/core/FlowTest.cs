@@ -120,7 +120,8 @@ namespace ZapretGui
             stdout = ""; stderr = "";
             try
             {
-                var psi = new ProcessStartInfo(Curl, args)
+                // мимо системного прокси, как в тесте Flowseal: проверяется именно zapret
+                var psi = new ProcessStartInfo(Curl, "--noproxy \"*\" " + args)
                 {
                     UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,
                     StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8,
@@ -141,6 +142,11 @@ namespace ZapretGui
         static readonly Regex SslRx = new Regex("Could not resolve host|certificate|SSL certificate problem|self[- ]?signed|certificate verify failed|unable to get local issuer certificate", RegexOptions.IgnoreCase);
         static readonly Regex UnsupRx = new Regex("does not support|not supported|protocol\\s+'?.+'?\\s+not\\s+supported|unsupported protocol|TLS.*not supported|Unrecognized option|Unknown option|unsupported option|unsupported feature|schannel", RegexOptions.IgnoreCase);
         static readonly Regex UnsupDpiRx = new Regex("not supported|does not support|protocol\\s+'.+'\\s+not\\s+supported|protocol\\s+.+\\s+not\\s+supported|unsupported protocol|TLS.not supported|Unrecognized option|Unknown option|unsupported option|unsupported feature|schannel|SSL", RegexOptions.IgnoreCase);
+
+        static bool IsVideoHost(string url)
+        {
+            try { return new Uri(url).Host.EndsWith("googlevideo.com", StringComparison.OrdinalIgnoreCase); } catch { return false; }
+        }
 
         // ---------- обычный режим ----------
 
@@ -166,8 +172,11 @@ namespace ZapretGui
                     {
                         if (cancelled()) break;
                         string so, se;
-                        int code = RunCurl("-I -s -m " + StdTimeout + " --connect-timeout " + Math.Min(2, StdTimeout) + " -o NUL -w %{http_code} --show-error " + test[1] + " \"" + t.Url + "\"",
-                            StdTimeout, out so, out se);
+                        string curlArgs = "-I -s -m " + StdTimeout + " --connect-timeout " + Math.Min(2, StdTimeout) + " -o NUL -w %{http_code} --show-error " + test[1] + " \"" + t.Url + "\"";
+                        int code = RunCurl(curlArgs, StdTimeout, out so, out se);
+                        // YouTube WS (zapret 2) нарочно сбрасывает первое соединение с серверами видео — браузер просто повторяет запрос.
+                        // Так же и здесь: иначе то одна, то другая стратегия случайно теряет балл на googlevideo.com.
+                        if (code != 0 && !cancelled() && IsVideoHost(t.Url)) code = RunCurl(curlArgs, StdTimeout, out so, out se);
                         string tok;
                         if (SslRx.IsMatch(se)) { tok = test[0] + ":SSL  "; lErr++; }
                         else if (code == 35 || UnsupRx.IsMatch(se)) { tok = test[0] + ":UNSUP"; lUnsup++; }

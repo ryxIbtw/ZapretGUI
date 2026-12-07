@@ -94,6 +94,7 @@ namespace ZapretGui
             power.SetProgress(picking ? pickProgress : -1);
             power.SetText(statusText, statusBrush, subText);
             UpdatePanel();
+            SyncSidebar();   // большое окно: состояние и ход подбора внизу меню
             if (cardYt != null)   // в простом режиме плашек и стратегии нет
             {
                 cardYt.Set(netYt, netChecking, NetMeta(0, NetCheck.YouTube.Length));
@@ -121,6 +122,9 @@ namespace ZapretGui
             rowTiles.Value = tiles.Count + L.T(" из ", " of ") + TileKeys.Length;
             rowAuto.Checked = autostart;
             rowGame.Value = GameLabel(z.GameMode);
+            bool ws = z.HasYoutubeWs;
+            rowWs.Visibility = ws ? Visibility.Visible : Visibility.Collapsed;   // только zapret 2.x
+            if (ws) { string wm = z.YoutubeWsMode; rowWs.Value = wm == "disabled" ? L.T("Выкл", "Off") : wm; }
             rowIpset.Value = IpsetLabel(z.IpsetMode());
 
             rowLang.Value = L.En ? "English" : "Русский";
@@ -290,22 +294,22 @@ namespace ZapretGui
             if (!WatchdogOn)
             {
                 expectRunning = false;
-                Journal.Add(L.T("winws.exe завершился (сторож выключен, перезапуска нет)", "winws.exe exited (watchdog off, no restart)"));
-                Balloon(L.T("Обход остановился", "Bypass stopped"), L.T("winws.exe завершился", "winws.exe has exited"), WF.ToolTipIcon.Warning);
+                Journal.Add(L.T("winws завершился (сторож выключен, перезапуска нет)", "winws exited (watchdog off, no restart)"));
+                Balloon(L.T("Обход остановился", "Bypass stopped"), L.T("winws завершился", "winws has exited"), WF.ToolTipIcon.Warning);
                 return;
             }
             restarts.RemoveAll(t => (DateTime.Now - t).TotalMinutes > 5);
             if (restarts.Count >= 3)
             {
                 expectRunning = false;
-                Journal.Add(L.T("winws.exe снова завершился — 3 перезапуска за 5 минут не помогли, сторож остановился",
-                                "winws.exe exited again — 3 restarts in 5 minutes didn't help, watchdog gave up"));
+                Journal.Add(L.T("winws снова завершился — 3 перезапуска за 5 минут не помогли, сторож остановился",
+                                "winws exited again — 3 restarts in 5 minutes didn't help, watchdog gave up"));
                 Balloon(L.T("Обход остановился", "Bypass stopped"),
                     L.T("Перезапуск не помог. Попробуйте другую стратегию или диагностику.", "Restarting didn't help. Try another strategy or run diagnostics."), WF.ToolTipIcon.Error);
                 return;
             }
             restarts.Add(DateTime.Now);
-            Journal.Add(L.T("winws.exe завершился — сторож перезапускает (", "winws.exe exited — watchdog restarting (") + restarts.Count + "/3)");
+            Journal.Add(L.T("winws завершился — сторож перезапускает (", "winws exited — watchdog restarting (") + restarts.Count + "/3)");
             Balloon(L.T("Обход остановился", "Bypass stopped"), L.T("Перезапускаю…", "Restarting…"), WF.ToolTipIcon.Warning);
             Start();
         }
