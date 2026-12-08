@@ -345,8 +345,10 @@ namespace ZapretGui
                 // ничего не открылось — проверить обычный сайт: может, пропал весь интернет, а не обход
                 bool net = yt + dc > 0 || NetCheck.Probe("http://www.msftconnecttest.com/connecttest.txt", 4000) || NetCheck.Probe("https://ya.ru", 4000);
                 ProbeServices();   // свои плашки сервисов
+                string fake = Diag.FakeIp();   // VPN с подменой адресов — проверки шли через него
                 Post(() =>
                 {
+                    SyncVpnBanner(fake);
                     Stats.Add(new StatRec
                     {
                         T = DateTime.Now, On = Active, Strategy = Active ? (activeStrategy ?? selected) : "", Net = net,
@@ -425,9 +427,12 @@ namespace ZapretGui
             return sb.ToString();
         }
 
+        // Ссылки, файлы и папки — через Проводник, без прав администратора (Unelevated).
         static void Shell(string file, string args)
         {
-            try { Process.Start(new ProcessStartInfo(file, args ?? "") { UseShellExecute = true }); } catch { }
+            if (args == null) { Unelevated.Open(file); return; }                                         // ссылка
+            if (file == "explorer.exe" || file == "notepad.exe") { Unelevated.Open(args.Trim('"')); return; }   // папка или файл
+            try { Process.Start(new ProcessStartInfo(file, args) { UseShellExecute = true }); } catch { }
         }
     }
 }

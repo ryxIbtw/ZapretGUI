@@ -311,6 +311,22 @@ namespace ZapretGui
 
         // ---------- отчёт (как utils\test results\test_results_*.txt у Flowseal) ----------
 
+        static string WindowsName()
+        {
+            try
+            {
+                using (var k = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion"))
+                {
+                    if (k == null) return "unknown";
+                    string build = k.GetValue("CurrentBuild") as string ?? "";
+                    string name = k.GetValue("ProductName") as string ?? "Windows";
+                    int b; if (int.TryParse(build, out b) && b >= 22000) name = name.Replace("Windows 10", "Windows 11");   // в реестре у Windows 11 остаётся «Windows 10»
+                    return name + " (build " + build + ")";
+                }
+            }
+            catch { return "unknown"; }
+        }
+
         public static string SaveReport(Zapret z, List<PickResult> results, PickResult best)
         {
             try
@@ -319,6 +335,23 @@ namespace ZapretGui
                 Directory.CreateDirectory(dir);
                 string file = Path.Combine(dir, "test_results_" + DateTime.Now.ToString("yyyy-MM-dd_HH-mm-ss") + ".txt");
                 var sb = new StringBuilder();
+                // шапка — как у отчёта Flowseal, чтобы отчёты было удобно сравнивать
+                var tested = results.Where(x => !x.Failed).ToList();
+                string mode = results.Count > 0 && results[0].Mode == "dpi" ? "dpi" : "standard";
+                sb.Append("=== ZAPRET TEST REPORT ===\r\n");
+                sb.Append("Zapret     : ").Append(z.LocalVersion).Append("\r\n");
+                sb.Append("Finished   : ").Append(DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss zzz")).Append("\r\n");
+                sb.Append("Test type  : ").Append(mode).Append("\r\n");
+                sb.Append("IPSet      : ").Append(z.IpsetMode()).Append("\r\n");
+                sb.Append("Configs    : ").Append(tested.Count).Append(" of ").Append(results.Count).Append(" tested\r\n");
+                if (tested.Count > 0) sb.Append("Targets    : ").Append(tested[0].Details.Count).Append(" per config\r\n");
+                sb.Append("Windows    : ").Append(WindowsName()).Append("\r\n");
+                sb.Append("Tool       : ZapretGUI ").Append(SelfUpdate.Current.ToString(3)).Append("\r\n");
+                string so, se;
+                if (CurlAvailable && RunCurl("--version", 5, out so, out se) == 0) sb.Append("curl       : ").Append((so.Split('\n')[0]).Replace("curl ", "").Trim()).Append("\r\n");
+                string tun = Diag.TunnelVpn();
+                if (tun != null) sb.Append("VPN        : ").Append(tun).Append(" (results may be wrong)\r\n");
+                sb.Append("\r\n");
                 foreach (var r in results.Where(x => !x.Failed))
                 {
                     sb.Append("Config: ").Append(r.Name).Append(".bat (Type: ").Append(r.Mode == "dpi" ? "dpi" : "standard").Append(")\r\n");

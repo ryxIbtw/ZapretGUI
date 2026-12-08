@@ -49,7 +49,7 @@ namespace ZapretGui
             if (s.Kind == 1 || s.Kind == 2) return W.Knob;
             if (s.Kind == 4) return W.Warn;
             if (s.Kind == 5) return W.Danger;
-            if (!strategyBand) return W.Accent;
+            if (!strategyBand) return W.Good;
             int i;
             strategyIndex.TryGetValue(s.Strategy, out i);
             return new SolidColorBrush(W.A(W.Accent.Color, i % 2 == 0 ? 0.42 : 0.22));
@@ -387,7 +387,7 @@ namespace ZapretGui
                 it.Children.Add(tb);
                 legend.Children.Add(it);
             };
-            sw(W.Accent, L.T("работает", "working"));
+            sw(W.Good, L.T("работает", "working"));
             sw(W.Warn, L.T("частично", "partly"));
             sw(W.Danger, L.T("не открывается", "unreachable"));
             sw(W.Knob, L.T("обход выключен, нет сети", "bypass off, no internet"));
@@ -459,7 +459,7 @@ namespace ZapretGui
             var open = new FlatLink(L.T("Открыть файл", "Open file")) { HorizontalAlignment = HorizontalAlignment.Left };
             open.Click += delegate
             {
-                try { if (File.Exists(Stats.FilePath)) Process.Start(new ProcessStartInfo("notepad.exe", "\"" + Stats.FilePath + "\"") { UseShellExecute = true }); }
+                try { if (File.Exists(Stats.FilePath)) Unelevated.ShowInFolder(Stats.FilePath); }
                 catch { }
             };
             var left = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Left };
@@ -609,7 +609,7 @@ namespace ZapretGui
                     Func<double, double, string> diff = (a, b) => { int d = (int)Math.Round(a - b); return d == 0 ? L.T("так же", "same") : (d > 0 ? "+" : "") + d + "%"; };
                     weekCmp.Text = L.T("По сравнению с прошлой неделей: YouTube ", "Compared to last week: YouTube ") + diff(yt, pyt) +
                                    (pdc >= 0 && dc >= 0 ? ", Discord " + diff(dc, pdc) : "") + L.T(" (было ", " (was ") + Pct(pyt) + (pdc >= 0 ? " / " + Pct(pdc) : "") + ")";
-                    weekCmp.Foreground = yt >= pyt ? W.Accent : W.Warn;
+                    weekCmp.Foreground = yt >= pyt ? W.Good : W.Warn;
                 }
             }
         }
@@ -624,7 +624,7 @@ namespace ZapretGui
             var all = Stats.OutageList(recs, 0, from, to).Select(s => Tuple.Create("YouTube", s))
                 .Concat(Stats.OutageList(recs, 1, from, to).Select(s => Tuple.Create("Discord", s)))
                 .OrderByDescending(x => x.Item2.From).Take(8).ToList();
-            if (all.Count == 0) { outList.Children.Add(W.T(L.T("Сбоев не было", "No outages"), W.Small, W.Accent)); return; }
+            if (all.Count == 0) { outList.Children.Add(W.T(L.T("Сбоев не было", "No outages"), W.Small, W.Good)); return; }
             foreach (var x in all)
             {
                 var s = x.Item2;
@@ -655,7 +655,7 @@ namespace ZapretGui
         }
 
         static string Pct(double v) { return v < 0 ? "—" : (v > 99 && v < 100 ? "99" : Math.Round(v).ToString()) + "%"; }
-        static Brush PctBrush(double v) { return v < 0 ? W.Muted : v >= 95 ? W.Accent : v >= 70 ? W.Warn : W.Danger; }
+        static Brush PctBrush(double v) { return v < 0 ? W.Muted : v >= 95 ? W.Good : v >= 70 ? W.Warn : W.Danger; }
 
         static string Dur(double sec)
         {

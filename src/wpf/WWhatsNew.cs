@@ -115,7 +115,7 @@ namespace ZapretGui
             sp.Children.Add(card);
             var bar = new Grid { Margin = new Thickness(0, 16, 0, 0) };
             var gh = new FlatLink(L.T("Открыть на GitHub", "Open on GitHub")) { HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center };
-            gh.Click += delegate { try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(AboutW.RepoUrl + "/releases/tag/v" + version) { UseShellExecute = true }); } catch { } };
+            gh.Click += delegate { Unelevated.Open(AboutW.RepoUrl + "/releases/tag/v" + version); };
             bar.Children.Add(gh);
             var ok = new Pill(L.T("Понятно", "Got it")) { MinWidth = 120, HorizontalAlignment = HorizontalAlignment.Right };
             ok.Click += delegate { Close(); };

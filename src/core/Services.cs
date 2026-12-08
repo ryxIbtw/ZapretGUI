@@ -215,8 +215,49 @@ namespace ZapretGui
             return urls;
         }
 
-        // Скорость для подбора: середина из трёх картинок; неудачные пробуются ещё раз. 0 — замер не удался.
+        // Скорость для подбора — на одном соединении: первая картинка прогревает его (TCP и TLS, через zapret),
+        // остальные скачиваются подряд по тому же соединению, и считается чистая скорость передачи.
+        // Раньше каждая маленькая картинка шла новым соединением, и замер был в основном временем рукопожатия.
+        // Не вышло (сервер закрыл соединение и т. п.) — прежний способ: середина из трёх отдельных замеров. 0 — замер не удался.
         public static double SpeedSample(Func<bool> cancelled)
+        {
+            double one = SpeedOneConnection(cancelled);
+            return one > 0 ? one : SpeedSampleSeparate(cancelled);
+        }
+
+        static double SpeedOneConnection(Func<bool> cancelled)
+        {
+            string group = "speed-" + Guid.NewGuid().ToString("N");   // своё соединение, не из общего пула
+            Func<string, long> get = url =>
+            {
+                var req = (HttpWebRequest)WebRequest.Create(url);
+                req.Timeout = 8000; req.ReadWriteTimeout = 8000; req.Proxy = null; req.KeepAlive = true;
+                req.ConnectionGroupName = group; req.UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)";
+                long n = 0; var buf = new byte[16384]; int r;
+                using (var resp = req.GetResponse())
+                using (var s = resp.GetResponseStream())
+                    while ((r = s.Read(buf, 0, buf.Length)) > 0 && n < 4 * 1024 * 1024) n += r;
+                return n;
+            };
+            try
+            {
+                if (cancelled != null && cancelled()) return 0;
+                get(SpeedUrls[0]);   // прогрев: рукопожатие не входит в замер
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                long total = 0;
+                foreach (string u in new[] { SpeedUrls[1], SpeedUrls[2], SpeedUrls[0] })
+                {
+                    if (cancelled != null && cancelled()) return 0;
+                    total += get(u);
+                }
+                double sec = Math.Max(0.001, sw.Elapsed.TotalSeconds);
+                return total < 64 * 1024 ? 0 : total / 1024.0 / sec;
+            }
+            catch { return 0; }
+            finally { try { ServicePointManager.FindServicePoint(new Uri(SpeedUrls[0])).CloseConnectionGroup(group); } catch { } }
+        }
+
+        static double SpeedSampleSeparate(Func<bool> cancelled)
         {
             var v = new System.Collections.Generic.List<double>();
             foreach (string u in SpeedUrls)
@@ -444,6 +485,26 @@ namespace ZapretGui
                     File.Move(exe + ".old", PrevPath);
                 }
             }
+            catch { }
+        }
+    }
+
+    // Открыть ссылку или файл без прав администратора. ZapretGUI работает от администратора, и всё, что он запускает сам,
+    // тоже получило бы эти права (браузер, Блокнот с «Файл → Открыть»). Проводник работает от обычного пользователя:
+    // запрос уходит ему, и браузер или программа для файла запускается уже от вас.
+    static class Unelevated
+    {
+        public static void Open(string target)
+        {
+            if (string.IsNullOrEmpty(target)) return;
+            try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", "\"" + target + "\"") { UseShellExecute = false }); }
+            catch { }
+        }
+
+        // Показать файл в папке (для файлов без подходящей программы, например .tsv).
+        public static void ShowInFolder(string path)
+        {
+            try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", "/select,\"" + path + "\"") { UseShellExecute = false }); }
             catch { }
         }
     }

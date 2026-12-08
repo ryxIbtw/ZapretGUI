@@ -296,6 +296,20 @@ $d3 = MakeZapret 'z3' 'winws3.exe' "@echo off`r`n" @{ 'general' = "@echo off`r`n
 $ok3 = $true; try { $CS.Invoke($null, @([string]$d3)) | Out-Null } catch { $ok3 = $false }
 Check 'проверка релиза: незнакомый формат — отказ' (-not $ok3)
 
+# после подбора: пинг 0 мс до YouTube и Google — проверки шли через VPN
+$PTV = $asm.GetType('ZapretGui.MainWindow').GetMethod('PickedThroughVpn', $BF)
+function PickWith($lines) { $r = NewPick 'x' 36 16 100; $r.Details = [System.Collections.Generic.List[string]]$lines; $r }
+$vpnRes = [Activator]::CreateInstance($lt); $vpnRes.Add((PickWith @('  YouTubeWeb : HTTP:OK | Ping: 0 ms', '  GoogleMain : HTTP:OK | Ping: 0 ms', '  DiscordMain : HTTP:OK | Ping: 10 ms')))
+$okRes = [Activator]::CreateInstance($lt); $okRes.Add((PickWith @('  YouTubeWeb : HTTP:OK | Ping: 23 ms', '  GoogleMain : HTTP:OK | Ping: 22 ms', '  CloudflareWeb : HTTP:OK | Ping: 0 ms')))
+Check 'подбор через VPN распознаётся по пингу 0 мс' ($PTV.Invoke($null, @(,$vpnRes)) -and -not $PTV.Invoke($null, @(,$okRes)))
+
+# уборка временных папок прерванного обновления: старые — убираются, свежие (идущее обновление) и чужие — нет
+$old = Join-Path $d2 '.zapretgui-tmp-oldoldold'; $fresh = Join-Path $d2 '.zapretgui-tmp-freshfresh'; $other = Join-Path $d2 'my-folder'
+New-Item -ItemType Directory -Force $old, $fresh, $other | Out-Null
+[IO.Directory]::SetCreationTime($old, [DateTime]::Now.AddHours(-3)); [IO.Directory]::SetCreationTime($other, [DateTime]::Now.AddHours(-3))
+([Activator]::CreateInstance($ZT, @([string]$d2))).CleanupWorkDirs()
+Check 'старая временная папка обновления убрана, свежая и чужая — на месте' (-not (Test-Path $old) -and (Test-Path $fresh) -and (Test-Path $other))
+
 # IPSet и контрольная сумма релиза
 $LL = $ZT.GetMethod('LooksLikeIpList', $BF)
 Check 'список IPSet распознаётся (IPv4, IPv6, комментарии)' ($LL.Invoke($null, @("# list`n1.2.3.0/24`n5.6.7.8`n2a00:1450::/32`n")))

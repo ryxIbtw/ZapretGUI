@@ -150,13 +150,15 @@ namespace ZapretGui
 
         // ---------- сторож для службы ----------
 
-        // Служба установлена, но не работает (например, её остановили) — сторож её перезапустит.
+        // Служба установлена, но не работает. Её могли остановить нарочно (через «Службы» Windows или service.bat),
+        // поэтому сторож её сам не поднимает, а предлагает строкой на панели.
         void WatchServiceOnStart()
         {
             if (svc && !running && WatchdogOn)
             {
-                Journal.Add(L.T("Служба zapret установлена, но не работает — сторож её запустит", "The zapret service is installed but not running — the watchdog will start it"));
-                expectRunning = true;
+                Journal.Add(L.T("Служба zapret установлена, но остановлена — сторож её не трогает, запуск по кнопке", "The zapret service is installed but stopped — the watchdog leaves it, start it with the button"));
+                ShowBanner(L.T("Служба zapret остановлена", "The zapret service is stopped"), L.T("Запустить", "Start"),
+                    () => { if (busy) return; expectRunning = true; Start(); }, W.Warn, 1);
             }
         }
 
@@ -194,6 +196,19 @@ namespace ZapretGui
 
         // Очередь предупреждений: показывается самое важное, остальные ждут (в скобках — сколько ещё).
         readonly SortedDictionary<int, Tuple<string, string, Action, Brush>> banners = new SortedDictionary<int, Tuple<string, string, Action, Brush>>();
+
+        // VPN с подменой адресов (fake-ip): плашки проверяют сайты через VPN, а не через zapret.
+        // Строка появляется, когда это началось (не каждую минуту — её можно закрыть), и убирается, когда VPN выключили.
+        string vpnFake;
+        void SyncVpnBanner(string fake)
+        {
+            if (fake == null) { if (vpnFake != null) HideBanner(3); vpnFake = null; return; }
+            if (vpnFake != null) return;
+            vpnFake = fake;
+            Journal.Add(L.T("Проверки идут через VPN (подмена адресов: ", "Checks go through a VPN (fake addresses: ") + fake + ")");
+            ShowBanner(L.T("Проверки идут через VPN — плашки могут быть неточными", "Checks go through a VPN — the cards may be inaccurate"),
+                L.T("Подробнее", "Details"), OpenDiag, W.Warn, 3);
+        }
 
         void ShowBanner(string text, string action, Action act, Brush color, int priority)
         {

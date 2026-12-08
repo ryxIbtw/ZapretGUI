@@ -245,7 +245,7 @@ namespace ZapretGui
                 StatStrategy st;
                 string pct = stats.TryGetValue(n, out st) && st.YtPct >= 0
                     ? Math.Round(Math.Min(st.YtPct, st.DcPct < 0 ? 100 : st.DcPct)) + "%  ·  " + Hours(st.OnSec) : "—";
-                var pt = W.T(pct, W.Small, pct == "—" ? W.Dim : (st.YtPct >= 95 ? W.Accent : st.YtPct >= 70 ? W.Warn : W.Danger)); pt.VerticalAlignment = VerticalAlignment.Center;
+                var pt = W.T(pct, W.Small, pct == "—" ? W.Dim : (st.YtPct >= 95 ? W.Good : st.YtPct >= 70 ? W.Warn : W.Danger)); pt.VerticalAlignment = VerticalAlignment.Center;
                 Grid.SetColumn(pt, 2); g.Children.Add(pt);
                 Tuple<DateTime, PickResult> lp;
                 string ls = lastPick.TryGetValue(n, out lp) ? (lp.Item2.Failed ? L.T("не запустилась", "failed") : lp.Item2.IsNew ? lp.Item2.Ok + "/" + lp.Item2.Total : (lp.Item2.YtOk + lp.Item2.DcOk) + "/" + (lp.Item2.YtMax + lp.Item2.DcMax)) + "  ·  " + lp.Item1.ToString("dd.MM") : "—";

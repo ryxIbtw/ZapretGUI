@@ -29,6 +29,12 @@ namespace ZapretGui
                 new[] { L.T("Работает YouTube, но не Discord (или наоборот)", "YouTube works but Discord doesn't (or vice versa)"),
                         L.T("Попробуйте другую стратегию стрелками. Для голоса в Discord и игр включите «Игровой фильтр». Если Discord завис на подключении — «Диагностика» → «Очистить кэш Discord».",
                             "Try another strategy with the arrows. For Discord voice and games turn on the Game filter. If Discord is stuck connecting — Diagnostics → Clear Discord cache.") },
+                new[] { L.T("Плашка Discord зелёная, а голос не работает", "The Discord card is green but voice doesn't work"),
+                        L.T("Плашка проверяет сайт, чат и картинки Discord. Голосовые серверы видны только после входа в аккаунт, поэтому программа их не проверяет. Зайдите в голосовой канал: если не подключается — включите «Игровой фильтр» (режим UDP или TCP и UDP) или попробуйте другую стратегию.",
+                            "The card checks the Discord site, chat and images. Voice servers are only visible after signing in, so the app doesn't check them. Join a voice channel: if it won't connect, turn on the Game filter (UDP or TCP and UDP) or try another strategy.") },
+                new[] { L.T("Проверки или подбор показывают, что работает всё", "Checks or the test say everything works"),
+                        L.T("Скорее всего, включён VPN или прокси в режиме TUN (FlClashX, Clash, Happ и др.): проверки идут через него, а не через zapret. Выключите его на время подбора. В режиме fake-ip исключения по программам не помогают.",
+                            "Most likely a VPN or proxy in TUN mode is on (FlClashX, Clash, Happ, etc.): checks go through it, not through zapret. Turn it off while testing. In fake-ip mode per-app exclusions don't help.") },
                 new[] { L.T("Нужен ли другой сайт кроме YouTube и Discord?", "I need another site besides YouTube and Discord"),
                         L.T("«Списки» → «Проверить сайт». Если он не открывается, добавьте его в «Мои домены» — он тоже пойдёт через обход.",
                             "Lists → Check a site. If it doesn't open, add it to My domains so it also goes through the bypass.") },
@@ -76,6 +82,6 @@ namespace ZapretGui
             Root.Child = sp;
         }
 
-        static void Open(string url) { try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); } catch { } }
+        static void Open(string url) { Unelevated.Open(url); }
     }
 }

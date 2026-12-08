@@ -446,7 +446,7 @@ namespace ZapretGui
         public void Set(float v, bool checking, string metaText)
         {
             bool known = !checking && v >= 0;
-            Brush c = !known ? W.Muted : v >= 0.99f ? W.Accent : v > 0.01f ? W.Warn : W.Danger;
+            Brush c = !known ? W.Muted : v >= 0.99f ? W.Good : v > 0.01f ? W.Warn : W.Danger;
             double fill = known ? (Theme.IsLight ? 0.07 : 0.09) : 0;
             // анимацию запускаем только если состояние поменялось (Set вызывается каждые 2 секунды)
             if (c != lastColor || fill != lastFill)

@@ -330,7 +330,7 @@ namespace ZapretGui
             if (report != null)
             {
                 var rl = new FlatLink(L.T("Открыть отчёт (как у Flowseal)", "Open the report (Flowseal format)"), W.Caption) { Margin = new Thickness(0, 0, 14, 0) };
-                rl.Click += delegate { try { Process.Start(new ProcessStartInfo("notepad.exe", "\"" + report + "\"") { UseShellExecute = true }); } catch { } };
+                rl.Click += delegate { Unelevated.Open(report); };
                 linksRow.Children.Add(rl);
             }
             var share = new FlatLink(L.T("Скопировать результаты", "Copy results"), W.Caption);
@@ -358,7 +358,7 @@ namespace ZapretGui
         Border Row(PickResult r, int rank, List<int> past, bool tie)
         {
             var g = Cols();
-            Func<int, int, Brush> ratio = (ok, max) => ok >= max ? W.Accent : ok > 0 ? W.Warn : W.Danger;
+            Func<int, int, Brush> ratio = (ok, max) => ok >= max ? W.Good : ok > 0 ? W.Warn : W.Danger;
             Cell(g, 0, tie ? "=1" : rank.ToString(), W.Small, tie ? W.Accent : W.Dim);
             Cell(g, 1, r.Name, r.Works && rank == 1 ? W.BodyStrong : W.Body, r.Works ? W.Text : W.Dim, r.Works && rank == 1);
             int histCol = mode == "" ? 6 : 7;
@@ -379,7 +379,7 @@ namespace ZapretGui
                 else
                 {
                     int pt = r.PingOk + r.PingFail;
-                    Cell(g, 5, r.PingOk + "/" + pt, W.Small, pt > 0 && r.PingOk >= pt ? W.Accent : r.PingOk > 0 ? W.Warn : W.Danger);
+                    Cell(g, 5, r.PingOk + "/" + pt, W.Small, pt > 0 && r.PingOk >= pt ? W.Good : r.PingOk > 0 ? W.Warn : W.Danger);
                     Cell(g, 6, PickResult.FormatSpeed(r.SpeedKBps), W.Small, W.Muted);
                 }
             }
@@ -387,7 +387,7 @@ namespace ZapretGui
             if (past.Count == 0) dots.Children.Add(W.T("—", W.Small, W.Dim));
             foreach (int lv in past)
                 dots.Children.Add(new Ellipse { Width = 8, Height = 8, Margin = new Thickness(0, 0, 5, 0),
-                    Fill = lv == 2 ? W.Accent : lv == 1 ? W.Warn : lv == 0 ? W.Danger : W.Line });
+                    Fill = lv == 2 ? W.Good : lv == 1 ? W.Warn : lv == 0 ? W.Danger : W.Line });
             Grid.SetColumn(dots, histCol); g.Children.Add(dots);
 
             var b = new Border { Background = W.Surface, CornerRadius = new CornerRadius(10), Padding = new Thickness(12, 0, 12, 0), Height = 38,
@@ -526,7 +526,7 @@ namespace ZapretGui
             foreach (var it in items)
             {
                 var item = it;
-                Brush c = it.Level == 0 ? W.Accent : it.Level == 1 ? W.Warn : W.Danger;
+                Brush c = it.Level == 0 ? W.Good : it.Level == 1 ? W.Warn : W.Danger;
                 var g = new Grid();
                 g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
                 g.ColumnDefinitions.Add(new ColumnDefinition());
@@ -567,7 +567,7 @@ namespace ZapretGui
                 list.Children.Add(new Border { Background = W.Surface, CornerRadius = new CornerRadius(10), Padding = new Thickness(12, 9, 10, 9), Margin = new Thickness(0, 0, 4, 4), Child = g });
             }
             int bad = items.Count(i => i.Level == 2), warn = items.Count(i => i.Level == 1);
-            if (bad + warn == 0) { summary.Foreground = W.Accent; summary.Text = L.T("Всё в порядке", "Everything looks good"); }
+            if (bad + warn == 0) { summary.Foreground = W.Good; summary.Text = L.T("Всё в порядке", "Everything looks good"); }
             else
             {
                 summary.Foreground = bad > 0 ? W.Danger : W.Warn;
@@ -618,7 +618,7 @@ namespace ZapretGui
                 try
                 {
                     if (!File.Exists(Journal.FilePath)) Journal.Add(L.T("Журнал создан", "Log created"));
-                    Process.Start(new ProcessStartInfo("notepad.exe", "\"" + Journal.FilePath + "\"") { UseShellExecute = true });
+                    Unelevated.Open(Journal.FilePath);
                 }
                 catch { }
             };
@@ -639,6 +639,8 @@ namespace ZapretGui
             Closed += delegate { Journal.Added -= onAdded; };
             Fill();
         }
+
+        protected override void OnEmbed(FrameworkElement content) { Fill(); }   // встроили в страницу — перерисовать: новые сверху
 
         readonly TextBox search;
         readonly RangeTab onlyErrors;
@@ -673,11 +675,12 @@ namespace ZapretGui
                                        (!errs || ProblemWords.Any(w => l.IndexOf(w, StringComparison.OrdinalIgnoreCase) >= 0))).ToList();
             rows.Children.Clear();
             if (lines.Count == 0) rows.Children.Add(W.T(all.Count == 0 ? L.T("Пока записей нет.", "No entries yet.") : L.T("Ничего не найдено.", "Nothing found."), W.Small, W.Muted));
-            foreach (string l in lines)
+            // на странице большого окна прокрутка — у всей страницы, к концу её не промотать: новые записи — сверху
+            foreach (string l in Embedded ? Enumerable.Reverse(lines) : lines)
             {
                 Brush c = ErrorWords.Any(w => l.IndexOf(w, StringComparison.OrdinalIgnoreCase) >= 0) ? W.Danger
                         : ProblemWords.Any(w => l.IndexOf(w, StringComparison.OrdinalIgnoreCase) >= 0) ? W.Warn
-                        : GoodWords.Any(w => l.IndexOf(w, StringComparison.OrdinalIgnoreCase) >= 0) ? (Brush)W.Accent : W.Text;
+                        : GoodWords.Any(w => l.IndexOf(w, StringComparison.OrdinalIgnoreCase) >= 0) ? (Brush)W.Good : W.Text;
                 var tb = new TextBlock { Text = l, Foreground = c, FontFamily = W.MonoFont, FontSize = 12, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 1, 0, 1) };
                 rows.Children.Add(tb);
             }
@@ -919,6 +922,6 @@ namespace ZapretGui
             Root.Child = sp;
         }
 
-        static void Open(string url) { try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); } catch { } }
+        static void Open(string url) { Unelevated.Open(url); }
     }
 }

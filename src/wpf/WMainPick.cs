@@ -148,6 +148,15 @@ namespace ZapretGui
             });
         }
 
+        // Пинг 0 мс до YouTube и Google хотя бы в половине проверенных стратегий — отвечал VPN (подставные адреса), а не сайты.
+        internal static bool PickedThroughVpn(List<PickResult> results)
+        {
+            var tested = results.Where(r => !r.Failed && r.Details != null && r.Details.Count > 0).ToList();
+            if (tested.Count == 0) return false;
+            int zero = tested.Count(r => r.Details.Count(l => (l.Contains("YouTube") || l.Contains("Google")) && l.Contains("Ping: 0 ms")) >= 2);
+            return zero * 2 >= tested.Count;
+        }
+
         void ShowPickResults(List<PickResult> results, bool partial, bool wasActive, string prev)
         {
             // окно спрятано в трей — подбор шёл в фоне: вернуть обход как был, а результаты показать, когда откроют окно
@@ -184,6 +193,14 @@ namespace ZapretGui
                 return;
             }
             ShowFromTray();
+            // проверки шли через VPN? (VPN включили во время подбора или исключения не сработали) — признак: пинг 0 мс до YouTube и Google
+            if (PickedThroughVpn(results))
+            {
+                Journal.Add(L.T("Подбор: похоже, проверки шли через VPN (пинг 0 мс до YouTube и Google) — результат может быть неверным", "Test: checks seem to have gone through a VPN (0 ms ping to YouTube and Google) — the result may be wrong"));
+                AskW.Show(this, L.T("Похоже, проверки шли через VPN: пинг до YouTube и Google — 0 мс, так отвечает сам VPN, а не сайт.\n\nТогда почти все стратегии выглядят рабочими, и выбирать по этому результату не стоит. Выключите VPN (или режим TUN) и запустите подбор ещё раз.",
+                        "Checks seem to have gone through a VPN: the ping to YouTube and Google is 0 ms — that's the VPN answering, not the site.\n\nThen almost every strategy looks fine, so don't pick by this result. Turn the VPN (or TUN mode) off and run the test again."),
+                    L.T("Подбор стратегии", "Find a strategy"), MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
             var w = new PickW(this, ranked, partial, past, null, report);
             w.ShowDialog();
             string chosen = w.Chosen;

@@ -15,8 +15,8 @@ using WF = System.Windows.Forms;
 [assembly: AssemblyCompany("ryxIbtw")]
 [assembly: AssemblyCopyright("© ryxIbtw")]
 [assembly: AssemblyDescription("Интерфейс для zapret-discord-youtube by Flowseal. GUI by ryxIbtw")]
-[assembly: AssemblyVersion("3.0.0.0")]
-[assembly: AssemblyFileVersion("3.0.0.0")]
+[assembly: AssemblyVersion("3.1.0.0")]
+[assembly: AssemblyFileVersion("3.1.0.0")]
 
 namespace ZapretGui
 {
@@ -72,6 +72,7 @@ namespace ZapretGui
                 string root = FindRoot(rootArg);
                 if (root == null) return relaunched ? 0 : 1;   // relaunched — программа переехала в папку zapret и запустилась оттуда
                 var z = new Zapret(root);
+                z.CleanupWorkDirs();
 
                 var w = new MainWindow(z, snap, hidden);
 #if TESTHOOKS

@@ -126,6 +126,13 @@ namespace ZapretGui
             if (AskW.Show(this, L.T("Вернуть ZapretGUI v" + prev + " вместо v" + SelfUpdate.Current.ToString(3) + "?\n\nПрограмма перезапустится, обход продолжит работать. Автообновление программы выключится, чтобы она не обновилась снова.",
                     "Go back to ZapretGUI v" + prev + " instead of v" + SelfUpdate.Current.ToString(3) + "?\n\nThe app restarts, the bypass keeps running. App auto-update is turned off so it doesn't update again."),
                     L.T("Прошлая версия", "Previous version"), MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+            // ZapretGUI до 3.0 не умеет запускать zapret 2 (winws2, lua): после отката обход не включится
+            if (SelfUpdate.Parse(prev).Major < 3 && (z.IsV2 || z.HasYoutubeWs) &&
+                AskW.Show(this, L.T("ZapretGUI v" + prev + " не умеет работать с zapret 2 (у вас zapret v" + z.LocalVersion + "): после возврата он покажет «обход выключен» и не сможет его включить.\n\n" +
+                        "Возвращайтесь, только если вернёте и старый zapret 1.x. Всё равно вернуть?",
+                        "ZapretGUI v" + prev + " can't run zapret 2 (you have zapret v" + z.LocalVersion + "): after going back it will show “bypass off” and won't turn it on.\n\n" +
+                        "Go back only if you also restore the old zapret 1.x. Go back anyway?"),
+                    L.T("Прошлая версия", "Previous version"), MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
             try { SelfUpdate.Rollback(); }
             catch (Exception ex) { Toast(ex.Message, true); return; }
             GuiAutoUpdate = false;

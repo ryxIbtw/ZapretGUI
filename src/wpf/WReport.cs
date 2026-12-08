@@ -87,7 +87,7 @@ namespace ZapretGui
                     "<!-- System info and log were copied: paste them here (Ctrl+V) instead of this line -->");
                 url = IssuesUrl + "?title=" + Uri.EscapeDataString(title) + "&body=" + Uri.EscapeDataString(shortBody);
             }
-            try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); } catch { }
+            Unelevated.Open(url);
             note.Foreground = W.Accent;
             note.Text = fits ? L.T("Страница открыта в браузере. Текст ещё и в буфере обмена.", "The page is open in your browser. The text is also in the clipboard.")
                              : L.T("Страница открыта. Сведения в буфере обмена — вставьте их в issue (Ctrl+V).", "The page is open. The details are in the clipboard — paste them into the issue (Ctrl+V).");

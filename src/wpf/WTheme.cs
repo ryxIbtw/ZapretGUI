@@ -14,7 +14,9 @@ namespace ZapretGui
     {
         // --- кисти: одни и те же объекты на весь интерфейс ---
         public static readonly SolidColorBrush Bg = B(), Surface = B(), SurfaceHover = B(), Line = B(), Knob = B(), Text = B(), Muted = B(),
-            Dim = B(), Accent = B(), AccentDeep = B(), Warn = B(), Danger = B(), OnAccent = B(), KnobOff = B(), HoverTint = B(), AccentLine = B();
+            Dim = B(), Accent = B(), AccentDeep = B(), Warn = B(), Danger = B(), OnAccent = B(), KnobOff = B(), HoverTint = B(), AccentLine = B(),
+            // «работает» — всегда зелёный, независимо от цвета акцента (иначе при фиолетовом акценте «работает» тоже фиолетовое)
+            Good = B();
         static SolidColorBrush B() { return new SolidColorBrush(Colors.Black); }
 
         public static event Action Changed;   // тема поменялась (для градиентов, которые не кисти)
@@ -37,6 +39,7 @@ namespace ZapretGui
             KnobOff.Color = C(Theme.KnobDotOff);
             HoverTint.Color = C(Theme.HoverTint);
             AccentLine.Color = A(C(Theme.Accent), 0.28);
+            Good.Color = Theme.Flavor == "contrast" ? C(Theme.Accent) : Theme.IsLight ? Color.FromRgb(0x16, 0xA3, 0x4A) : Color.FromRgb(0x34, 0xD3, 0x99);
             PushResources();
             var h = Changed; if (h != null) h();
         }

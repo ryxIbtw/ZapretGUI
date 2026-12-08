@@ -714,6 +714,21 @@ namespace ZapretGui
             }
         }
 
+        // Убрать временные папки скачивания, оставшиеся от прерванного обновления (выключили ПК, закрыли программу).
+        // Только свои (.zapretgui-tmp-…) и только старше часа — идущее сейчас обновление не задевается.
+        public void CleanupWorkDirs()
+        {
+            try
+            {
+                foreach (string d in Directory.GetDirectories(Root, ".zapretgui-tmp-*"))
+                {
+                    try { if ((DateTime.Now - Directory.GetCreationTime(d)).TotalHours >= 1) { Directory.Delete(d, true); Journal.Add(L.T("Убрана временная папка прерванного обновления: ", "Removed a leftover update folder: ") + Path.GetFileName(d)); } }
+                    catch { }
+                }
+            }
+            catch { }
+        }
+
         // Скачать zip (сверив SHA256, если он известен), распаковать в work\x и вернуть папку внутри архива, где лежит service.bat.
         static string DownloadRelease(string zipUrl, string sha256, string work)
         {

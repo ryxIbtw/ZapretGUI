@@ -109,6 +109,12 @@ GUI by **ryxIbtw**.
 К каждому релизу приложен `ZapretGUI.exe.sha256`. Сверить скачанный файл можно командой
 `Get-FileHash ZapretGUI.exe` в PowerShell или в окне «О программе».
 
+С версии 3.1.0 у каждого релиза есть подтверждение происхождения от GitHub: файл собран сборкой GitHub Actions из этого репозитория, а не подложен вручную. Проверить (нужен [GitHub CLI](https://cli.github.com/)):
+
+```
+gh attestation verify ZapretGUI.exe -R ryxIbtw/ZapretGUI
+```
+
 ## Сборка
 
 Нужна только Windows: используется встроенный компилятор .NET Framework 4.x. Интерфейс написан на WPF (`src\wpf`), логика — в `src\core`; сторонних библиотек нет.
@@ -133,7 +139,7 @@ Run `ZapretGUI.exe` (administrator rights are required by WinDivert). If you don
 
 Features: a resizable window with a sidebar (Home, Strategies, Sites and lists, Statistics, Diagnostics, Event log, Settings, About), YouTube WS mode for zapret 2, dashboard main screen with a plain-language status, one-button on/off with a progress ring, live YouTube/Discord availability cards, availability statistics by day/week/month and by strategy, customizable tiles, simple mode (just the button), "what's new in zapret" after updates, one-click GitHub issue reports, tray alerts and auto-recovery when sites stop opening, favorites and notes for strategies, quick/scheduled/background tests, site checker, own service cards, profiles, hotkey and --on/--off/--toggle, pause, portable mode, automatic strategy finder, Windows autostart (service), game filter, IPSet, watchdog, built-in diagnostics with one-click fixes, fake file switcher, one-click zapret update that keeps your lists and settings, built-in list editor, event log, settings backup/restore, self-update with SHA256 verification, tray mode, dark/light/AMOLED/warm themes with accent colors and 75–125% UI scale, Russian/English UI.
 
-Each release ships `ZapretGUI.exe.sha256`; compare it with `Get-FileHash ZapretGUI.exe` or the About window.
+Each release ships `ZapretGUI.exe.sha256`; compare it with `Get-FileHash ZapretGUI.exe` or the About window. Since 3.1.0 every release also has a GitHub build provenance attestation: `gh attestation verify ZapretGUI.exe -R ryxIbtw/ZapretGUI`.
 
 Build: `powershell -ExecutionPolicy Bypass -File build.ps1`
 

@@ -488,7 +488,7 @@ namespace ZapretGui
                 if (netChecking && netYt < 0) { t = L.T("Обход включён", "Bypass is on"); s = L.T("проверяю YouTube и Discord…", "checking YouTube and Discord…"); b = W.Accent; }
                 else if (netYt < 0) { t = L.T("Обход включён", "Bypass is on"); s = L.T("нажмите на YouTube или Discord, чтобы проверить", "click YouTube or Discord to check") + tail; b = W.Accent; }
                 else if (!netUp) { t = L.T("Нет интернета", "No internet"); s = L.T("не открывается ни один сайт — проверьте подключение", "no site opens — check your connection"); b = W.Warn; }
-                else if (netYt >= 0.99f && netDc >= 0.99f) { t = L.T("Обход работает", "Bypass works"); s = L.T("YouTube и Discord открываются", "YouTube and Discord open") + tail; b = W.Accent; }
+                else if (netYt >= 0.99f && netDc >= 0.99f) { t = L.T("Обход работает", "Bypass works"); s = L.T("YouTube и Discord открываются", "YouTube and Discord open") + tail; b = W.Good; }
                 else
                 {
                     var bad = new List<string>();
