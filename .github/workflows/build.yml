@@ -41,6 +41,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # "gh release view" writes "release not found" to stderr for a new tag; with the runner's default
+          # ErrorActionPreference = Stop that line aborted the step before the release was created
+          $ErrorActionPreference = 'Continue'
           $tag = "${{ github.ref_name }}"
           $ver = $tag.TrimStart('v')
           $repo = "${{ github.repository }}"
