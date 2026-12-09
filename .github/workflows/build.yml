@@ -88,7 +88,10 @@ jobs:
               $notes = if ($end -lt 0) { $text.Substring($start) } else { $text.Substring($start, $end - $start) }
             }
             [IO.File]::WriteAllText("notes.md", $notes.Trim(), (New-Object Text.UTF8Encoding $false))
-            gh release create $tag ZapretGUI.exe ZapretGUI.exe.sha256 --repo $repo --title "ZapretGUI $ver" --notes-file notes.md
+            # tags with a dash (v0.0.0-test, v3.3.0-beta.1) become pre-releases: never "Latest", invisible to the app's self-update
+            $create = @('release', 'create', $tag, 'ZapretGUI.exe', 'ZapretGUI.exe.sha256', '--repo', $repo, '--title', "ZapretGUI $ver", '--notes-file', 'notes.md')
+            if ($tag -like '*-*') { $create += '--prerelease' }
+            gh @create
             if ($LASTEXITCODE -ne 0) { exit 1 }
           } else {
             $assets = gh release view $tag --repo $repo --json assets -q ".assets | length"
