@@ -277,6 +277,9 @@ namespace ZapretGui
         static string IpsetBackup(Zapret z) { return Path.Combine(z.Lists, "ipset-all.test-backup.txt"); }
         static string IpsetFlag(Zapret z) { return Path.Combine(z.Root, "ipset_switched.flag"); }
 
+        // IPSet сейчас переключён тестом (своим или Flowseal) в «все IP» и ещё не возвращён.
+        public static bool IpsetSwitchedFlag(Zapret z) { return File.Exists(IpsetFlag(z)); }
+
         // Прошлый тест прервался посреди режима DPI — вернуть IPSet (как делает скрипт Flowseal при запуске).
         public static void RestoreLeftoverIpset(Zapret z)
         {

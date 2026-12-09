@@ -12,7 +12,9 @@ namespace ZapretGui
     {
         public const string IssuesUrl = "https://github.com/ryxIbtw/ZapretGUI/issues/new";
         const int JournalLines = 60;
-        const int MaxUrl = 7000;   // длиннее ссылку браузер или GitHub может не принять
+        // Ссылка открывается через Проводник (браузер — без прав администратора). Длинную ссылку он может обрезать,
+        // поэтому в неё помещается только короткий текст, а сведения о системе и журнал идут через буфер обмена.
+        const int MaxUrl = 1800;
 
         readonly TextBox what, details;
         readonly TextBlock note;

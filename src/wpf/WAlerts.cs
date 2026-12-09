@@ -202,10 +202,17 @@ namespace ZapretGui
         string vpnFake;
         void SyncVpnBanner(string fake)
         {
-            if (fake == null) { if (vpnFake != null) HideBanner(3); vpnFake = null; return; }
+            // в журнал — только когда это поменялось (а не при каждом запуске программы): состояние помнится в настройках
+            if (fake == null)
+            {
+                if (vpnFake != null) HideBanner(3);
+                vpnFake = null;
+                if (Prefs.Get("VpnFake", "0") == "1") { Prefs.Set("VpnFake", "0"); Journal.Add(L.T("Проверки снова идут напрямую (VPN с подменой адресов выключен)", "Checks go directly again (the fake-address VPN is off)")); }
+                return;
+            }
             if (vpnFake != null) return;
             vpnFake = fake;
-            Journal.Add(L.T("Проверки идут через VPN (подмена адресов: ", "Checks go through a VPN (fake addresses: ") + fake + ")");
+            if (Prefs.Get("VpnFake", "0") != "1") { Prefs.Set("VpnFake", "1"); Journal.Add(L.T("Проверки идут через VPN (подмена адресов: ", "Checks go through a VPN (fake addresses: ") + fake + ")"); }
             ShowBanner(L.T("Проверки идут через VPN — плашки могут быть неточными", "Checks go through a VPN — the cards may be inaccurate"),
                 L.T("Подробнее", "Details"), OpenDiag, W.Warn, 3);
         }

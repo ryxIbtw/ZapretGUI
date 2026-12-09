@@ -68,6 +68,9 @@ namespace ZapretGui
 
         string flowReport;   // отчёт теста Flowseal — показывается вместо своего
 
+        // каким способом шёл подбор — для журнала
+        string PickKind { get { return flowReport != null ? L.T(" (тест Flowseal)", " (Flowseal's test)") : L.T(" (встроенный подбор)", " (built-in test)"); } }
+
         void RunFlowsealPick(List<string> list, string testMode)
         {
             bool wasActive = Active;
@@ -96,23 +99,36 @@ namespace ZapretGui
                     work = Zapret.NewWorkDir(z.Root);
                     string wrapper = FlowTest.WriteFlowsealWrapper(z, work, answers);
                     proc = Process.Start(new ProcessStartInfo("powershell.exe", "-NoProfile -ExecutionPolicy Bypass -File \"" + wrapper + "\"") { UseShellExecute = true, WorkingDirectory = z.Utils });
-                    var sw = Stopwatch.StartNew();
-                    double estimate = list.Count * (testMode == "dpi" ? 25.0 : 9.0);   // примерно, для полосы хода
+                    // ход подбора: тест запускает каждую стратегию заново — считаем, сколько разных winws2 он уже запустил
+                    var seen = new HashSet<int>();
                     while (true)
                     {
                         if (cancelPick) { try { if (!proc.HasExited) proc.Kill(); } catch { } break; }
                         report = FlowTest.NewFlowsealReport(z, before);
                         if (report != null) break;
                         if (proc.HasExited) break;
-                        double p = Math.Min(0.95, sw.Elapsed.TotalSeconds / Math.Max(1, estimate));
-                        Post(() => { pickProgress = p; UpdateUi(); });
-                        Thread.Sleep(1500);
+                        foreach (var w in Zapret.WinwsProcesses()) { try { seen.Add(w.Id); } catch { } }
+                        int n = Math.Min(seen.Count, list.Count);
+                        double p = n == 0 ? 0 : Math.Min(0.97, (n - 0.5) / list.Count);
+                        Post(() =>
+                        {
+                            pickProgress = p;
+                            if (n > 0 && !cancelPick) busyText = L.T("Подбор в окне Flowseal: ", "Flowseal test: ") + n + " / " + list.Count;
+                            UpdateUi();
+                        });
+                        Thread.Sleep(1000);
                     }
                     if (report != null)
                     {
-                        // после отчёта тест сам гасит свою стратегию и возвращает IPSet — дать ему закончить, прежде чем включать обход
-                        Thread.Sleep(3000);
-                        for (int i = 0; i < 12 && Zapret.WinwsProcesses().Length > 0; i++) Thread.Sleep(1000);
+                        // после отчёта тест сам гасит свою стратегию и возвращает IPSet (режим DPI) —
+                        // дождаться, пока он уберёт свой флаг ipset_switched.flag или закроется, и только потом
+                        // включать обход и возвращать IPSet самим (как запасной вариант), чтобы не делать это одновременно
+                        for (int i = 0; i < 20; i++)
+                        {
+                            Thread.Sleep(1000);
+                            if (proc.HasExited) break;
+                            if (i >= 2 && !FlowTest.IpsetSwitchedFlag(z) && Zapret.WinwsProcesses().Length == 0) break;
+                        }
                         results = FlowTest.ParseFlowsealReport(File.ReadAllText(report), list, testMode);
                     }
                     else if (!cancelPick)
@@ -255,7 +271,7 @@ namespace ZapretGui
                 var rk = RankResults(results, prev);
                 var bst = rk.FirstOrDefault(r => r.Works);
                 if (flowReport == null) FlowTest.SaveReport(z, results, bst);   // подбор тестом Flowseal — его отчёт уже есть
-                Journal.Add(L.T("Подбор завершён в фоне", "Strategy test finished in the background") + (bst != null ? L.T(", лучшая — ", ", best — ") + bst.Name : L.T(", рабочих нет", ", none worked")));
+                Journal.Add(L.T("Подбор завершён в фоне", "Strategy test finished in the background") + PickKind + (bst != null ? L.T(", лучшая — ", ", best — ") + bst.Name : L.T(", рабочих нет", ", none worked")));
                 RestoreAfterPick(wasActive, prev);
                 pendingPickResults = true;
                 Balloon(L.T("Подбор закончен", "Strategy test finished"),
@@ -269,7 +285,7 @@ namespace ZapretGui
             var best = ranked.FirstOrDefault(r => r.Works);
             // отчёт в utils\test results — как у Flowseal
             string report = flowReport ?? (results.Count > 0 ? FlowTest.SaveReport(z, results, best) : null);
-            Journal.Add((partial ? L.T("Подбор отменён", "Strategy test cancelled") : L.T("Подбор завершён", "Strategy test finished")) +
+            Journal.Add((partial ? L.T("Подбор отменён", "Strategy test cancelled") : L.T("Подбор завершён", "Strategy test finished")) + PickKind +
                 L.T(": проверено ", ": tested ") + results.Count +
                 (best != null ? L.T(", лучшая — ", ", best — ") + best.Name + L.T(" (успешно ", " (passed ") + best.Ok + "/" + best.Total + ")"
                               : L.T(", рабочих нет", ", none worked")) +

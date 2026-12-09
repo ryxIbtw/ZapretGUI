@@ -550,7 +550,7 @@ namespace ZapretGui
             {
                 string d = DateTime.Today.ToString("dd.MM.yyyy");
                 lines = new List<string> {
-                    d + " 09:12:40   " + L.T("Программа запущена, ZapretGUI v3.0.0, zapret v2.0.0 · обход выключен", "App started, ZapretGUI v3.0.0, zapret v2.0.0 · bypass off"),
+                    d + " 09:12:40   " + L.T("Программа запущена, ZapretGUI v", "App started, ZapretGUI v") + SelfUpdate.Current.ToString(3) + L.T(", zapret v2.0.0 · обход выключен", ", zapret v2.0.0 · bypass off"),
                     d + " 09:12:47   " + L.T("Обход включён: general (ALT) (служба)", "Bypass on: general (ALT) (service)"),
                     d + " 09:12:49   " + L.T("Доступность: YouTube 3/3, Discord 3/3", "Availability: YouTube 3/3, Discord 3/3"),
                     d + " 13:05:02   YouTube WS: ws-disorder",
