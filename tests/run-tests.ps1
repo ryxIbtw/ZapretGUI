@@ -303,6 +303,25 @@ $vpnRes = [Activator]::CreateInstance($lt); $vpnRes.Add((PickWith @('  YouTubeWe
 $okRes = [Activator]::CreateInstance($lt); $okRes.Add((PickWith @('  YouTubeWeb : HTTP:OK | Ping: 23 ms', '  GoogleMain : HTTP:OK | Ping: 22 ms', '  CloudflareWeb : HTTP:OK | Ping: 0 ms')))
 Check 'подбор через VPN распознаётся по пингу 0 мс' ($PTV.Invoke($null, @(,$vpnRes)) -and -not $PTV.Invoke($null, @(,$okRes)))
 
+# подбор тестом Flowseal: ответы на его вопросы и разбор его отчёта
+$FT = T 'FlowTest'
+$allS = [System.Collections.Generic.List[string]]@('general', 'general (ALT)', 'general (ALT2)', 'general (ALT3)', 'general (ALT4)', 'general (EXP)')
+$ans = $FT.GetMethod('FlowsealAnswers', $BF).Invoke($null, @($allS, [System.Collections.Generic.List[string]]@('general (ALT)', 'general (ALT2)', 'general (ALT3)', 'general (EXP)', 'general'), 'std'))
+Check "ответы тесту Flowseal: обычный, выбранные, номера ($($ans -join ' | '))" (($ans -join '|') -eq '1|2|1-4,6')
+$ans2 = $FT.GetMethod('FlowsealAnswers', $BF).Invoke($null, @($allS, $allS, 'dpi'))
+Check 'ответы тесту Flowseal: DPI, все стратегии' (($ans2 -join '|') -eq '2|1')
+$rep = "=== ZAPRET TEST REPORT ===`r`nZapret     : 2.0.0`r`n`r`nConfig: general (ALT).bat (Type: standard)`r`n  YouTubeWeb           : HTTP:OK    TLS1.2:OK    TLS1.3:OK    | Ping: 23 ms`r`n  DiscordMain          : HTTP:ERROR TLS1.2:OK    TLS1.3:OK    | Ping: 10 ms`r`n`r`n" +
+    "Config: general (ALT2).bat (Type: standard)`r`n  YouTubeWeb           : HTTP:OK    TLS1.2:OK    TLS1.3:OK    | Ping: 24 ms`r`n`r`n" +
+    "=== ANALYTICS ===`r`ngeneral (ALT).bat  : HTTP OK:  35, ERR:   1, UNSUP:   0, Ping OK:  16, Fail:   0`r`ngeneral (ALT2).bat : HTTP OK:  20, ERR:  15, UNSUP:   1, Ping OK:  15, Fail:   1`r`nBest strategy: general (ALT).bat`r`n"
+$parsed = $FT.GetMethod('ParseFlowsealReport', $BF).Invoke($null, @($rep, [System.Collections.Generic.List[string]]@('general (ALT)', 'general (ALT2)', 'general (ALT3)'), 'std'))
+Check "отчёт Flowseal разобран: 35/36, 20/36, третья не запустилась" ($parsed.Count -eq 3 -and $parsed[0].Ok -eq 35 -and $parsed[0].Total -eq 36 -and $parsed[0].PingOk -eq 16 -and $parsed[1].Err -eq 15 -and $parsed[1].PingFail -eq 1 -and $parsed[2].Failed)
+$fb = $FT.GetMethod('FlowsealBest', $BF).Invoke($null, @($rep))
+Check "лучшая по мнению Flowseal берётся из отчёта ($fb)" ($fb -eq 'general (ALT)')
+$tie = [Activator]::CreateInstance($lt); $tie.Add((NewPick 'general (ALT4)' 35 16 0)); $tie.Add((NewPick 'general (ALT11)' 35 16 0)); $tie.Add((NewPick 'general' 31 16 0))
+$put = $FT.GetMethod('PutFirst', $BF).Invoke($null, @($tie, 'general (ALT11)'))
+Check "«Best strategy» Flowseal — первой, остальные по порядку ($(($put | % Name) -join ', '))" ((($put | % Name) -join ',') -eq 'general (ALT11),general (ALT4),general')
+Check 'строки проверок из отчёта Flowseal сохраняются' ($parsed[0].Details.Count -eq 2 -and $parsed[0].Details[0] -like '*Ping: 23 ms*')
+
 # уборка временных папок прерванного обновления: старые — убираются, свежие (идущее обновление) и чужие — нет
 $old = Join-Path $d2 '.zapretgui-tmp-oldoldold'; $fresh = Join-Path $d2 '.zapretgui-tmp-freshfresh'; $other = Join-Path $d2 'my-folder'
 New-Item -ItemType Directory -Force $old, $fresh, $other | Out-Null

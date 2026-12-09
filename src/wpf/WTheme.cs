@@ -154,6 +154,10 @@ namespace ZapretGui
   <Style TargetType='ToolTip'>
     <Setter Property='OverridesDefaultStyle' Value='True'/>
     <Setter Property='HasDropShadow' Value='True'/>
+    <!-- текст внутри подсказки берёт цвет у самой подсказки: без этого он стандартный чёрный и не виден в тёмной теме -->
+    <Setter Property='Foreground' Value='{DynamicResource Text}'/>
+    <Setter Property='FontFamily' Value='{DynamicResource TextFont}'/>
+    <Setter Property='FontSize' Value='12'/>
     <Setter Property='Template'><Setter.Value>
       <ControlTemplate TargetType='ToolTip'>
         <Border Background='{DynamicResource Surface}' BorderBrush='{DynamicResource Line}' BorderThickness='1' CornerRadius='7' Padding='11,8'>
@@ -161,6 +165,10 @@ namespace ZapretGui
         </Border>
       </ControlTemplate>
     </Setter.Value></Setter>
+  </Style>
+  <!-- без пунктирной рамки фокуса вокруг прокручиваемых страниц (появлялась после Tab или Alt) -->
+  <Style TargetType='ScrollViewer'>
+    <Setter Property='FocusVisualStyle' Value='{x:Null}'/>
   </Style>
   <Style TargetType='TextBox'>
     <Setter Property='OverridesDefaultStyle' Value='True'/>

@@ -145,11 +145,11 @@ namespace ZapretGui
             sp.Children.Add(W.T(Title, W.Title, W.Text, true));
             sp.Children.Add(new TextBlock
             {
-                Text = L.T("Проверки как в «Run Tests» у Flowseal: программа по очереди включит выбранные стратегии и проверит каждую. " +
-                           "Лучшая — у которой больше всего успешных проверок, при равенстве больше ответов на пинг. " +
+                Text = L.T("После «Начать» откроется окно теста Flowseal («Run Tests» из service.bat) — подбор идёт там, ваш выбор программа введёт сама. " +
+                           "Когда тест закончит, результаты появятся здесь. Лучшая — у которой больше всего успешных проверок, при равенстве больше ответов на пинг. " +
                            "Интернет может ненадолго прерываться.",
-                           "Same checks as Flowseal's “Run Tests”: the app turns on the selected strategies one by one and checks each. " +
-                           "The best one has the most successful checks, then the most ping replies. The connection may drop briefly."),
+                           "After “Start”, Flowseal's test window opens (“Run Tests” from service.bat) — testing runs there, and the app types in your choices. " +
+                           "When it finishes, the results appear here. The best one has the most successful checks, then the most ping replies. The connection may drop briefly."),
                 TextWrapping = TextWrapping.Wrap, Foreground = W.Muted, FontSize = W.Small, Margin = new Thickness(0, 6, 0, 14),
             });
 

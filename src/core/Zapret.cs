@@ -700,7 +700,7 @@ namespace ZapretGui
 
         // Временная папка для скачивания — внутри папки zapret и сразу с правами «только администраторы и SYSTEM».
         // Не в %TEMP%: туда может писать любая программа, и она успела бы подменить файлы между распаковкой и копированием.
-        static string NewWorkDir(string parent)
+        public static string NewWorkDir(string parent)
         {
             Directory.CreateDirectory(parent);
             for (int i = 0; ; i++)

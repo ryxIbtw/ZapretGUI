@@ -311,6 +311,143 @@ namespace ZapretGui
 
         // ---------- отчёт (как utils\test results\test_results_*.txt у Flowseal) ----------
 
+        // ---------- подбор самим тестом Flowseal (utils\test zapret.ps1) ----------
+        // Тест спрашивает в консоли: тип теста, все стратегии или выбранные, номера. Программа отвечает за человека тем,
+        // что он выбрал в её окне: обёртка подменяет Read-Host (функция главнее команды PowerShell) и печатает ответ в консоль.
+
+        public static string FlowsealScript(Zapret z) { return Path.Combine(z.Utils, "test zapret.ps1"); }
+
+        // Ответы на вопросы теста. all — все стратегии в том же порядке, что у Flowseal (как Zapret.Strategies()).
+        public static List<string> FlowsealAnswers(List<string> all, List<string> selected, string mode)
+        {
+            var a = new List<string> { mode == "dpi" ? "2" : "1" };
+            var idx = selected.Select(s => all.IndexOf(s) + 1).Where(i => i > 0).Distinct().OrderBy(i => i).ToList();
+            if (idx.Count == all.Count) { a.Add("1"); return a; }   // все стратегии
+            a.Add("2");
+            // номера через запятую, подряд идущие — диапазоном: 1,3,5-8
+            var parts = new List<string>();
+            for (int i = 0; i < idx.Count; )
+            {
+                int j = i;
+                while (j + 1 < idx.Count && idx[j + 1] == idx[j] + 1) j++;
+                parts.Add(j - i >= 2 ? idx[i] + "-" + idx[j] : idx[i].ToString());
+                if (j - i == 1) parts.Add(idx[j].ToString());
+                i = j + 1;
+            }
+            a.Add(string.Join(",", parts));
+            return a;
+        }
+
+        // Обёртка: подставить ответы и запустить тест Flowseal. Кладётся в папку, закрытую от записи посторонними
+        // (тест работает с правами администратора).
+        public static string WriteFlowsealWrapper(Zapret z, string dir, List<string> answers)
+        {
+            Func<string, string> q = s => "'" + s.Replace("'", "''") + "'";
+            var sb = new StringBuilder();
+            sb.Append("# ZapretGUI: answers chosen in the app window are typed into Flowseal's test (utils\\test zapret.ps1)\r\n");
+            sb.Append("$Host.UI.RawUI.WindowTitle = 'zapret: strategy test (ZapretGUI)'\r\n");
+            sb.Append("$global:ZgAnswers = New-Object System.Collections.Queue\r\n");
+            foreach (string a in answers) sb.Append("$global:ZgAnswers.Enqueue(").Append(q(a)).Append(")\r\n");
+            sb.Append("function Read-Host {\r\n");
+            sb.Append("    param([Parameter(Position = 0)] $Prompt)\r\n");
+            sb.Append("    if ($global:ZgAnswers.Count -gt 0) {\r\n");
+            sb.Append("        $a = [string]$global:ZgAnswers.Dequeue()\r\n");
+            sb.Append("        Write-Host ('' + $Prompt + ': ' + $a + '   (ZapretGUI)') -ForegroundColor Green\r\n");
+            sb.Append("        return $a\r\n");
+            sb.Append("    }\r\n");
+            sb.Append("    if ($Prompt) { return Microsoft.PowerShell.Utility\\Read-Host $Prompt } else { return Microsoft.PowerShell.Utility\\Read-Host }\r\n");
+            sb.Append("}\r\n");
+            sb.Append("Set-Location -LiteralPath ").Append(q(z.Utils)).Append("\r\n");
+            sb.Append("& ").Append(q(FlowsealScript(z))).Append("\r\n");
+            string f = Path.Combine(dir, "run-test.ps1");
+            File.WriteAllText(f, sb.ToString(), new UTF8Encoding(true));
+            return f;
+        }
+
+        // Новый отчёт теста (появился после before) — когда он записан целиком (последняя строка «Best strategy:»).
+        public static string NewFlowsealReport(Zapret z, HashSet<string> before)
+        {
+            string dir = Path.Combine(z.Utils, "test results");
+            if (!Directory.Exists(dir)) return null;
+            foreach (string f in Directory.GetFiles(dir, "test_results_*.txt").OrderByDescending(x => x))
+            {
+                if (before.Contains(f)) continue;
+                try { if (File.ReadAllText(f).IndexOf("Best strategy:", StringComparison.Ordinal) >= 0) return f; } catch { }
+            }
+            return null;
+        }
+
+        public static HashSet<string> ReportFiles(Zapret z)
+        {
+            string dir = Path.Combine(z.Utils, "test results");
+            return new HashSet<string>(Directory.Exists(dir) ? Directory.GetFiles(dir, "test_results_*.txt") : new string[0], StringComparer.OrdinalIgnoreCase);
+        }
+
+        static readonly Regex StdLineRx = new Regex(@"^(.+?)\.bat\s*:\s*HTTP OK:\s*(\d+),\s*ERR:\s*(\d+),\s*UNSUP:\s*(\d+),\s*Ping OK:\s*(\d+),\s*Fail:\s*(\d+)", RegexOptions.IgnoreCase);
+        static readonly Regex DpiLineRx = new Regex(@"^(.+?)\.bat\s*:\s*OK:\s*(\d+),\s*FAIL:\s*(\d+),\s*UNSUP:\s*(\d+),\s*BLOCKED:\s*(\d+)", RegexOptions.IgnoreCase);
+
+        // «Best strategy: general (ALT11).bat» из отчёта Flowseal → «general (ALT11)», или null.
+        public static string FlowsealBest(string text)
+        {
+            var m = Regex.Match(text ?? "", @"^Best strategy:\s*(.+?)(\.bat)?\s*$", RegexOptions.Multiline);
+            return m.Success && m.Groups[1].Value.Trim() != "" ? m.Groups[1].Value.Trim() : null;
+        }
+
+        // Лучшая по мнению Flowseal — первой; остальные в прежнем порядке.
+        public static List<PickResult> PutFirst(List<PickResult> ranked, string name)
+        {
+            var r = name == null ? null : ranked.FirstOrDefault(x => string.Equals(x.Name, name, StringComparison.OrdinalIgnoreCase) && !x.Failed);
+            if (r == null || ranked[0] == r) return ranked;
+            var res = new List<PickResult>(ranked);
+            res.Remove(r);
+            res.Insert(0, r);
+            return res;
+        }
+
+        // Отчёт Flowseal → результаты программы. Стратегии из selected, которых нет в итогах, — «не запустилась».
+        public static List<PickResult> ParseFlowsealReport(string text, List<string> selected, string mode)
+        {
+            var details = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+            var res = new Dictionary<string, PickResult>(StringComparer.OrdinalIgnoreCase);
+            string cur = null; bool analytics = false;
+            foreach (string raw in text.Replace("\r", "").Split('\n'))
+            {
+                if (raw.StartsWith("=== ANALYTICS")) { analytics = true; cur = null; continue; }
+                if (!analytics)
+                {
+                    var c = Regex.Match(raw, @"^Config:\s*(.+?)\.bat\b");
+                    if (c.Success) { cur = c.Groups[1].Value; details[cur] = new List<string>(); continue; }
+                    if (cur != null && raw.StartsWith("  ")) details[cur].Add(raw);
+                    else if (raw.Trim() == "") cur = null;
+                    continue;
+                }
+                var m = StdLineRx.Match(raw.Trim());
+                if (m.Success)
+                {
+                    int ok = int.Parse(m.Groups[2].Value), er = int.Parse(m.Groups[3].Value), un = int.Parse(m.Groups[4].Value);
+                    res[m.Groups[1].Value.Trim()] = new PickResult { Name = m.Groups[1].Value.Trim(), Mode = "std", Ok = ok, Err = er, Unsup = un,
+                        PingOk = int.Parse(m.Groups[5].Value), PingFail = int.Parse(m.Groups[6].Value), Total = ok + er + un };
+                    continue;
+                }
+                m = DpiLineRx.Match(raw.Trim());
+                if (m.Success)
+                {
+                    int ok = int.Parse(m.Groups[2].Value), fl = int.Parse(m.Groups[3].Value), un = int.Parse(m.Groups[4].Value), bl = int.Parse(m.Groups[5].Value);
+                    res[m.Groups[1].Value.Trim()] = new PickResult { Name = m.Groups[1].Value.Trim(), Mode = "dpi", Ok = ok, Err = fl, Unsup = un, Blocked = bl, Total = ok + fl + un + bl };
+                }
+            }
+            var list = new List<PickResult>();
+            foreach (string s in selected)
+            {
+                PickResult r;
+                if (!res.TryGetValue(s, out r)) { list.Add(new PickResult { Name = s, Mode = mode == "dpi" ? "dpi" : "std", Failed = true }); continue; }
+                List<string> d;
+                r.Details = details.TryGetValue(s, out d) ? d : new List<string>();
+                list.Add(r);
+            }
+            return list;
+        }
+
         static string WindowsName()
         {
             try
