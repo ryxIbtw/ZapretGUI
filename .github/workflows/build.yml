@@ -66,7 +66,9 @@ jobs:
       - name: Release files
         shell: powershell
         env:
-          GH_TOKEN: ${{ github.token }}
+          # RELEASE_TOKEN (repository secret, the owner's fine-grained token with Contents: read and write)
+          # makes the release appear under the owner's name; without it the release is made by github-actions
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
         run: |
           # "gh release view" writes "release not found" to stderr for a new tag; with the runner's default
           # ErrorActionPreference = Stop that line aborted the step before the release was created
