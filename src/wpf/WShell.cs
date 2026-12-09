@@ -451,12 +451,57 @@ namespace ZapretGui
 
         FrameworkElement BuildAboutPage()
         {
-            var a = new AboutW(this, z.LocalVersion);
-            pageWin = a;
-            a.EmbedClose = () => Navigate("home");
-            var c = a.TakeContent();
-            var sp = new StackPanel { Margin = new Thickness(28, 18, 28, 20), MaxWidth = 520, HorizontalAlignment = HorizontalAlignment.Left };
-            if (c != null) { c.HorizontalAlignment = HorizontalAlignment.Stretch; c.Margin = new Thickness(0); sp.Children.Add(c); }
+            // своя раскладка, как у остальных страниц: заголовок слева, карточки во всю ширину
+            // (окно «О программе» в простом режиме — прежнее, по центру)
+            var sp = new StackPanel { Margin = new Thickness(28, 18, 28, 20) };
+            sp.Children.Add(W.T(NavName("about"), W.Title, W.Text, true));
+
+            // программа: логотип, название, версии
+            var head = new Grid { Margin = new Thickness(0, 14, 0, 0) };
+            head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            head.ColumnDefinitions.Add(new ColumnDefinition());
+            head.Children.Add(new Image { Source = LogoImage(52), Width = 52, Height = 52, VerticalAlignment = VerticalAlignment.Center });
+            var names = new StackPanel { Margin = new Thickness(14, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+            names.Children.Add(W.T("Zapret GUI", W.Status, W.Text, true));
+            string zv = z.LocalVersion;
+            names.Children.Add(W.T(L.T("Версия ", "Version ") + SelfUpdate.Current.ToString(3) + "  ·  zapret " + (zv != "" ? "v" + zv : "—") + "  ·  GUI by " + BrandHeader.Author, W.Small, W.Muted));
+            Grid.SetColumn(names, 1); head.Children.Add(names);
+            sp.Children.Add(head);
+
+            sp.Children.Add(Section(L.T("Ссылки", "Links")));
+            var links = new CardBox();
+            var repo = new SettingRowW(L.T("Репозиторий ZapretGUI", "ZapretGUI repository"), false, "globe", "github.com/ryxIbtw/ZapretGUI", true);
+            repo.Click += delegate { Unelevated.Open(AboutW.RepoUrl); };
+            var zap = new SettingRowW("zapret-discord-youtube", false, "globe", "by " + BrandHeader.ZapretAuthor + (zv != "" ? L.T("  ·  установлена v", "  ·  installed v") + zv : ""), true);
+            zap.Click += delegate { Unelevated.Open(AboutW.ZapretUrl); };
+            var lic = new SettingRowW(L.T("Лицензия", "License"), false, "file", "MIT  ·  © 2026 " + BrandHeader.Author, true);
+            lic.Click += delegate { Unelevated.Open(AboutW.LicenseUrl); };
+            links.Add(repo); links.Add(zap); links.Add(lic);
+            sp.Children.Add(links);
+            var note = W.T(L.T("Неофициальный интерфейс. Сам zapret-discord-youtube принадлежит его авторам.", "Unofficial GUI. zapret-discord-youtube itself belongs to its authors."), W.Caption, W.Dim);
+            note.Margin = new Thickness(4, 6, 0, 0);
+            sp.Children.Add(note);
+
+            // проверка файла: SHA256 и подлинность сборки
+            sp.Children.Add(Section(L.T("Проверка файла", "File check")));
+            string hash = SelfUpdate.FileSha256(System.Windows.Forms.Application.ExecutablePath) ?? "—";
+            var hcard = new Border { Background = W.Surface, CornerRadius = new CornerRadius(14), Padding = new Thickness(16, 12, 14, 12) };
+            var hg = new Grid();
+            hg.ColumnDefinitions.Add(new ColumnDefinition());
+            hg.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var htexts = new StackPanel();
+            htexts.Children.Add(W.T(L.T("SHA256 этого файла", "SHA256 of this file"), W.Caption, W.Muted));
+            htexts.Children.Add(new TextBlock { Text = hash, FontFamily = W.MonoFont, FontSize = 12, Foreground = W.Text, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 0) });
+            var vh = W.T(L.T("Подлинность сборки: gh attestation verify ZapretGUI.exe -R ryxIbtw/ZapretGUI", "Build provenance: gh attestation verify ZapretGUI.exe -R ryxIbtw/ZapretGUI"), W.Caption, W.Dim);
+            vh.Margin = new Thickness(0, 6, 0, 0); vh.TextWrapping = TextWrapping.Wrap;
+            htexts.Children.Add(vh);
+            hg.Children.Add(htexts);
+            var copy = new FlatLink(L.T("Копировать", "Copy")) { VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(12, 0, 0, 0) };
+            copy.Click += delegate { try { Clipboard.SetText(hash); } catch { } copy.Text = L.T("Скопировано", "Copied"); };
+            Grid.SetColumn(copy, 1); hg.Children.Add(copy);
+            hcard.Child = hg;
+            sp.Children.Add(hcard);
+
             sp.Children.Add(Section(L.T("Помощь", "Help")));
             var help = new CardBox();
             var faq = new SettingRowW(L.T("Справка: частые вопросы", "Help: common questions"), false, "help", "", true);
@@ -471,7 +516,7 @@ namespace ZapretGui
             folder.Click += delegate { Shell("explorer.exe", "\"" + z.Root + "\""); };
             help.Add(faq); help.Add(rep); help.Add(disc); help.Add(classic); help.Add(folder);
             sp.Children.Add(help);
-            return Scroll(sp);
+            return Scroll(LeftMax(sp, 900));
         }
 
         // ---------- «Последние события» на главной ----------
