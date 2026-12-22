@@ -70,6 +70,8 @@ namespace ZapretGui
             pick.Click += delegate { AutoPick(); };
             Grid.SetColumn(pick, 2); hg.Children.Add(pick);
             hero.Child = hg;
+            hg.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            hg.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             sp.Children.Add(hero);
 
             // --- стратегия ---
@@ -151,6 +153,17 @@ namespace ZapretGui
                 // большое окно: та же панель, но не шире 900 и с «Последними событиями»; если не помещается по высоте — прокрутка
                 sp.Margin = new Thickness(28, 18, 28, 18);
                 sp.Children.Insert(sp.Children.IndexOf(acts), BuildRecent());
+                // узкое окно или крупный масштаб: «Подобрать» — под надписью, плитки в один столбец, кнопки разделов — в два
+                int wideActs = acts.Columns;
+                sp.SizeChanged += delegate
+                {
+                    bool narrow = sp.ActualWidth < 500;
+                    Grid.SetRow(pick, narrow ? 1 : 0); Grid.SetColumn(pick, narrow ? 1 : 2);
+                    pick.HorizontalAlignment = narrow ? HorizontalAlignment.Left : HorizontalAlignment.Stretch;
+                    pick.Margin = new Thickness(narrow ? 4 : 0, narrow ? 6 : 0, 0, narrow ? 4 : 0);
+                    grid.Columns = narrow ? 1 : 2;
+                    acts.Columns = narrow ? Math.Min(2, wideActs) : wideActs;
+                };
                 mainPage.Children.Add(Scroll(LeftMax(sp, 900)));
             }
             else mainPage.Children.Add(sp);

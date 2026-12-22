@@ -9,12 +9,25 @@ namespace ZapretGui
     {
         public static bool IsLight;
         public static Color Bg, Surface, SurfaceHover, Line, Knob, Text, Muted, Dim, Accent, AccentDeep, Warn, Danger;
-        public static Color KnobDotOff, KnobDotOn, HoverTint;
+        public static Color KnobDotOff, KnobDotOn, HoverTint, Good;
 
         // Цвет акцента: auto — зелёный в тёмной теме и синий в светлой (как было раньше).
         public static string AccentName = "auto";
         public static readonly string[] Accents = { "auto", "green", "blue", "purple", "orange", "pink", "windows", "custom" };
-        public static int CustomRgb = 0x34D399;   // свой цвет (AccentName = "custom")
+        // Свой цвет (AccentName = "custom"): всегда из настроек, даже если сейчас выбран другой.
+        public static int CustomRgb
+        {
+            get { int v; return int.TryParse(Prefs.Get("AccentCustom", ""), System.Globalization.NumberStyles.HexNumber, null, out v) ? v & 0xFFFFFF : 0x34D399; }
+        }
+
+        // Контраст двух цветов по WCAG: от 1 (не различить) до 21 (чёрный на белом).
+        public static double Contrast(Color a, Color b)
+        {
+            double x = Luma(a), y = Luma(b);
+            return (Math.Max(x, y) + 0.05) / (Math.Min(x, y) + 0.05);
+        }
+        static double Luma(Color c) { return 0.2126 * Lin(c.R) + 0.7152 * Lin(c.G) + 0.0722 * Lin(c.B); }
+        static double Lin(int v) { double x = v / 255.0; return x <= 0.03928 ? x / 12.92 : Math.Pow((x + 0.055) / 1.055, 2.4); }
 
         // Цвет акцента Windows (Параметры → Персонализация → Цвета), как RGB; -1 — не удалось прочитать.
         public static int WindowsAccentRgb()
@@ -41,7 +54,7 @@ namespace ZapretGui
             Color c = C(rgb);
             float lum = (0.299f * c.R + 0.587f * c.G + 0.114f * c.B) / 255f;
             if (!light && lum < 0.45f) c = Lerp(c, Color.White, 0.45f - lum);          // в тёмной теме слишком тёмный — осветлить
-            if (light && lum > 0.62f) c = Lerp(c, Color.Black, (lum - 0.62f) * 1.2f);  // в светлой слишком светлый — затемнить
+            for (int i = 0; light && i < 20 && Contrast(c, Color.White) < 3; i++) c = Lerp(c, Color.Black, 0.06f);  // в светлой — затемнять, пока белый текст на нём не станет виден
             Accent = c;
             AccentDeep = light ? Lerp(c, Color.White, 0.88f) : Lerp(c, Bg, 0.82f);
         }
@@ -121,50 +134,54 @@ namespace ZapretGui
             AccentDeep = Bg;
             SurfaceHover = sys ? SystemColors.Highlight : C(0x1A1A1A);
             Knob = sys ? SystemColors.ControlDark : C(0x5A5A5A);
-            Warn = sys ? SystemColors.HotTrack : C(0xFFC800);
-            Danger = C(IsLight ? 0xC00000 : 0xFF6E6E);
-            KnobDotOff = Text; KnobDotOn = IsLight ? Color.White : Color.Black;
+            // состояния различаются и цветом, и яркостью: зелёный, оранжевый, красный
+            Good = C(IsLight ? 0x006B00 : 0x5CFF5C);
+            Warn = C(IsLight ? 0x8A5000 : 0xFFB000);
+            Danger = C(IsLight ? 0xC00000 : 0xFF5A5A);
+            KnobDotOff = Text;
             HoverTint = Text;
         }
 
         public static void Apply(bool light)
         {
+            ApplyColors(light);
+            // кружок включённого переключателя: белый, а на очень светлом акценте — чёрный, иначе он сливается с фоном
+            KnobDotOn = Contrast(Color.White, Accent) >= 1.8 ? Color.White : Color.Black;
+        }
+
+        static void ApplyColors(bool light)
+        {
             IsLight = light;
             if (light)
             {
                 Bg = C(0xF3F4F6); Surface = C(0xFFFFFF); SurfaceHover = C(0xEEF1F5); Line = C(0xE4E6EA);
-                Knob = C(0xDCDFE4); Text = C(0x17181C); Muted = C(0x6B6F78); Dim = C(0xA3A7AF);
+                Knob = C(0xDCDFE4); Text = C(0x17181C); Muted = C(0x6B6F78); Dim = C(0x7F848D);
                 Accent = C(0x2563EB); AccentDeep = C(0xE6EEFE); Warn = C(0xD97706); Danger = C(0xDC2626);
-                KnobDotOff = Color.White; KnobDotOn = Color.White; HoverTint = Color.Black;
+                KnobDotOff = Color.White; HoverTint = Color.Black; Good = C(0x16A34A);
                 if (Flavor == "warm")
                 {
                     // кремовый фон и тёплые серые вместо холодных
                     Bg = C(0xF4EFE6); Surface = C(0xFFFBF4); SurfaceHover = C(0xF1EADD); Line = C(0xE5DCCB);
-                    Knob = C(0xDDD3C1); Text = C(0x2A2520); Muted = C(0x7A7064); Dim = C(0xB0A696);
+                    Knob = C(0xDDD3C1); Text = C(0x2A2520); Muted = C(0x7A7064); Dim = C(0x8A8070);
                 }
             }
             else
             {
                 Bg = C(0x111214); Surface = C(0x1B1C20); SurfaceHover = C(0x25262B); Line = C(0x2C2D33);
-                Knob = C(0x34353C); Text = C(0xECECEE); Muted = C(0x8B8C94); Dim = C(0x5C5D65);
+                Knob = C(0x34353C); Text = C(0xECECEE); Muted = C(0x8B8C94); Dim = C(0x74757D);
                 Accent = C(0x34D399); AccentDeep = C(0x10291F); Warn = C(0xFBBF24); Danger = C(0xF87171);
-                KnobDotOff = C(0xB9BABF); KnobDotOn = Color.White; HoverTint = Color.White;
+                KnobDotOff = C(0xB9BABF); HoverTint = Color.White; Good = C(0x34D399);
                 if (Flavor == "amoled")
                 {
                     // полностью чёрный фон, карточки чуть светлее
                     Bg = C(0x000000); Surface = C(0x101012); SurfaceHover = C(0x1A1A1D); Line = C(0x222226);
-                    Knob = C(0x2C2C31); Dim = C(0x55565C);
+                    Knob = C(0x2C2C31); Dim = C(0x6E6F76);
                 }
             }
             if (Flavor == "contrast") { ApplyContrast(); return; }   // в контрастной теме акцент не меняется
             int[] pal;
             if (AccentName == "windows") { int w = WindowsAccentRgb(); if (w >= 0) ApplyFreeAccent(w, light); }
-            else if (AccentName == "custom")
-            {
-                int v;
-                if (int.TryParse(Prefs.Get("AccentCustom", ""), System.Globalization.NumberStyles.HexNumber, null, out v)) CustomRgb = v;
-                ApplyFreeAccent(CustomRgb, light);
-            }
+            else if (AccentName == "custom") ApplyFreeAccent(CustomRgb, light);
             else if (AccentName != "auto" && Palette.TryGetValue(AccentName, out pal))
             {
                 Accent = C(light ? pal[2] : pal[0]);

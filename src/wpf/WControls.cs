@@ -226,7 +226,7 @@ namespace ZapretGui
             Children.Add(on);
             var knob = new Grid { Width = 16, Height = 16, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(3, 0, 0, 0), RenderTransform = move };
             knobOff = new Ellipse { Fill = W.KnobOff };
-            knobOn = new Ellipse { Fill = Brushes.White, Opacity = 0 };
+            knobOn = new Ellipse { Fill = W.KnobOn, Opacity = 0 };
             knob.Children.Add(knobOff); knob.Children.Add(knobOn);
             Children.Add(knob);
             IsHitTestVisible = false;

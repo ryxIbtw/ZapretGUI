@@ -417,6 +417,24 @@ if ((Split-Path $iniPath) -eq (Split-Path $Exe) -and -not (Test-Path $iniPath)) 
     Check 'после «Удалить всё» настройки не записываются снова' ([IO.File]::ReadAllText($iniPath) -notmatch 'WinLeft')
     Remove-Item $iniPath -Force; $PR2.GetField('ini', $BF).SetValue($null, $null)
 }
+# ---------- оформление и сравнение недель ----------
+$TH = T 'Theme'; $CO = $TH.GetMethod('Contrast', $BF); $white = [Drawing.Color]::White
+function Col($n) { $TH.GetField($n, $BF).GetValue($null) }
+$weak = @()
+foreach ($m in 'dark', 'light', 'amoled', 'warm', 'contrast') {
+    $TH.GetMethod('ApplyMode', $BF).Invoke($null, @($m)) | Out-Null
+    foreach ($n in 'Dim', 'Muted', 'Good', 'Warn', 'Danger') { if ($CO.Invoke($null, @((Col $n), (Col 'Surface'))) -lt 3) { $weak += "$m/$n" } }
+    if ($CO.Invoke($null, @((Col 'KnobDotOn'), (Col 'Accent'))) -lt 1.8) { $weak += "$m/кружок" }
+}
+Check "подписи и состояния видны во всех темах ($($weak -join ', '))" ($weak.Count -eq 0)
+$TH.GetMethod('ApplyMode', $BF).Invoke($null, @('light')) | Out-Null
+$weak = @(0xFDE047, 0x34D399, 0xFFFFFF, 0x67E8F9 | Where-Object { $TH.GetMethod('ApplyFreeAccent', $BF).Invoke($null, @([int]$_, $true)) | Out-Null; $CO.Invoke($null, @((Col 'Accent'), $white)) -lt 3 })
+Check 'светлый свой цвет в светлой теме: белый текст на кнопке виден' ($weak.Count -eq 0)
+$TH.GetMethod('ApplyMode', $BF).Invoke($null, @('dark')) | Out-Null
+$days = { param($n) $l = [Activator]::CreateInstance([Collections.Generic.List``1].MakeGenericType($SR)); 0..($n - 1) | ForEach-Object { $r = [Activator]::CreateInstance($SR); $r.T = [DateTime]::Today.AddDays(-7 - $_); $r.On = $true; $l.Add($r) }; , $l }
+$en = $S.GetMethod('EnoughToCompare', $BF)
+Check 'недели сравниваются, только если от прошлой осталось хотя бы три дня' (-not $en.Invoke($null, @(, (& $days 1))) -and $en.Invoke($null, @(, (& $days 3))))
+
 # ---------- описание релиза ----------
 "Разное"
 $J = T 'Json'

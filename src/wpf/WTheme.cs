@@ -14,7 +14,7 @@ namespace ZapretGui
     {
         // --- кисти: одни и те же объекты на весь интерфейс ---
         public static readonly SolidColorBrush Bg = B(), Surface = B(), SurfaceHover = B(), Line = B(), Knob = B(), Text = B(), Muted = B(),
-            Dim = B(), Accent = B(), AccentDeep = B(), Warn = B(), Danger = B(), OnAccent = B(), KnobOff = B(), HoverTint = B(), AccentLine = B(),
+            Dim = B(), Accent = B(), AccentDeep = B(), Warn = B(), Danger = B(), OnAccent = B(), KnobOff = B(), KnobOn = B(), HoverTint = B(), AccentLine = B(),
             // «работает» — всегда зелёный, независимо от цвета акцента (иначе при фиолетовом акценте «работает» тоже фиолетовое)
             Good = B();
         static SolidColorBrush B() { return new SolidColorBrush(Colors.Black); }
@@ -36,10 +36,10 @@ namespace ZapretGui
             Knob.Color = C(Theme.Knob); Text.Color = C(Theme.Text); Muted.Color = C(Theme.Muted); Dim.Color = C(Theme.Dim);
             Accent.Color = C(Theme.Accent); AccentDeep.Color = C(Theme.AccentDeep); Warn.Color = C(Theme.Warn); Danger.Color = C(Theme.Danger);
             OnAccent.Color = Theme.IsLight ? Colors.White : C(Theme.Bg);
-            KnobOff.Color = C(Theme.KnobDotOff);
+            KnobOff.Color = C(Theme.KnobDotOff); KnobOn.Color = C(Theme.KnobDotOn);
             HoverTint.Color = C(Theme.HoverTint);
             AccentLine.Color = A(C(Theme.Accent), 0.28);
-            Good.Color = Theme.Flavor == "contrast" ? C(Theme.Accent) : Theme.IsLight ? Color.FromRgb(0x16, 0xA3, 0x4A) : Color.FromRgb(0x34, 0xD3, 0x99);
+            Good.Color = C(Theme.Good);
             PushResources();
             var h = Changed; if (h != null) h();
         }

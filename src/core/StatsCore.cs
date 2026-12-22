@@ -67,6 +67,17 @@ namespace ZapretGui
             set { Prefs.Set("StatsKeep", value.ToString()); lastTrim = DateTime.MinValue; }
         }
 
+        // Доля времени с перебоями, с которой час выделяется цветом: одна неудачная проверка за час — ещё не повод.
+        public const double Noticeable = 0.02;
+
+        public static event Action Added;   // записана новая проверка
+
+        // Хватает ли записей для сравнения недель: хотя бы три разных дня (при сроке хранения 7 дней от прошлой недели остаётся один).
+        public static bool EnoughToCompare(List<StatRec> recs)
+        {
+            return recs.Where(r => r.Judged).Select(r => r.T.Date).Distinct().Count() >= 3;
+        }
+
         // Очистить всю статистику (файл остаётся, но пустой).
         public static void Clear()
         {
@@ -222,6 +233,7 @@ namespace ZapretGui
                 }
                 catch { }
             }
+            var h = Added; if (h != null) h();
         }
 
         // Убирает записи старше KeepDays (раз в день).

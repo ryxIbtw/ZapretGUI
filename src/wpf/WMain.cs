@@ -168,12 +168,22 @@ namespace ZapretGui
             if (e.Category != UserPreferenceCategory.General && e.Category != UserPreferenceCategory.Accessibility && e.Category != UserPreferenceCategory.Color) return;
             Post(() =>
             {
+                FollowWindowsAccent();
                 if (ThemeMode != "system") return;
                 bool hc = Theme.SystemHighContrast;
                 if ((Theme.Flavor == "contrast") == hc && (hc || Theme.ResolveLight("system") == Theme.IsLight)) return;
                 Theme.ApplyMode("system");
                 Recolor();
             });
+        }
+
+        // Цвет «Как в Windows»: в системе выбрали другой — перекрасить сразу, без перезапуска программы.
+        void FollowWindowsAccent()
+        {
+            if (Theme.AccentName != "windows") return;
+            var was = Theme.Accent;
+            Theme.Apply(Theme.IsLight);
+            if (Theme.Accent.ToArgb() != was.ToArgb()) Recolor();
         }
 
         // ================= Построение интерфейса =================
@@ -240,16 +250,18 @@ namespace ZapretGui
         }
 
         // Строка ссылок через «·».
-        static StackPanel Footer(params Tuple<string, Action<FlatLink>>[] links)
+        static WrapPanel Footer(params Tuple<string, Action<FlatLink>>[] links)
         {
-            var sp = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center };
+            var sp = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Center };   // в узком окне ссылки переносятся
             for (int i = 0; i < links.Length; i++)
             {
-                if (i > 0) { var dot = W.T("·", W.Small, W.Dim); dot.Margin = new Thickness(6, 2, 6, 0); sp.Children.Add(dot); }
                 var l = new FlatLink(links[i].Item1);
                 var act = links[i].Item2;
                 l.Click += delegate { act(l); };
-                sp.Children.Add(l);
+                var item = new StackPanel { Orientation = Orientation.Horizontal };
+                item.Children.Add(l);
+                if (i < links.Length - 1) { var dot = W.T("·", W.Small, W.Dim); dot.Margin = new Thickness(6, 2, 6, 0); item.Children.Add(dot); }
+                sp.Children.Add(item);
             }
             return sp;
         }
@@ -553,6 +565,7 @@ namespace ZapretGui
             if (msg == WM_SHOWME) ShowFromTray();
             else if (msg == WM_PICKNOW) Dispatcher.BeginInvoke((Action)ScheduledPick);   // задача планировщика
             else if (msg == WM_COMMANDLINE) { int c = (int)w; Dispatcher.BeginInvoke((Action)(() => RunCommand(c))); }   // --on / --off / --toggle
+            else if (msg == 0x0320) Dispatcher.BeginInvoke((Action)FollowWindowsAccent);   // WM_DWMCOLORIZATIONCOLORCHANGED
             else if (msg == 0x0312 && (int)w == HotkeyId) TogglePower();   // WM_HOTKEY: Ctrl+Alt+Z
             return IntPtr.Zero;
         }

@@ -125,13 +125,23 @@ namespace ZapretGui
         protected override void OnRender(DrawingContext dc)
         {
             double w = ActualWidth;
-            foreach (var t in ticks)
+            if (ticks.Count == 0) return;
+            var texts = ticks.Select(t => StatBar.Text(t.Item2, W.Dim)).ToList();
+            var xs = new double[ticks.Count];
+            for (int i = 0; i < xs.Length; i++)
             {
-                var ft = StatBar.Text(t.Item2, W.Dim);
-                double x = (t.Item1 - from).TotalSeconds / Math.Max(1, (to - from).TotalSeconds) * w - ft.Width / 2;
-                x = Math.Max(0, Math.Min(w - ft.Width, x));
-                dc.DrawText(ft, new Point(x, 2));
+                double x = (ticks[i].Item1 - from).TotalSeconds / Math.Max(1, (to - from).TotalSeconds) * w - texts[i].Width / 2;
+                xs[i] = Math.Max(0, Math.Min(w - texts[i].Width, x));
             }
+            // подписи налезают — показать каждую вторую, третью…; отсчёт справа, чтобы последняя дата была видна всегда
+            int step = 1, last = xs.Length - 1;
+            for (; step < xs.Length; step++)
+            {
+                bool fits = true;
+                for (int i = last; i - step >= 0; i -= step) if (xs[i - step] + texts[i - step].Width + 6 > xs[i]) fits = false;
+                if (fits) break;
+            }
+            for (int i = last; i >= 0; i -= step) dc.DrawText(texts[i], new Point(xs[i], 2));
         }
     }
 
@@ -161,15 +171,15 @@ namespace ZapretGui
         public double Max { get { double m = 0; foreach (var v in data) if (v > m) m = v; return m; } }
         protected override void OnRender(DrawingContext dc)
         {
-            double w = ActualWidth, h = ActualHeight;
-            dc.DrawRectangle(Brushes.Transparent, null, new Rect(0, 0, w, h));
+            double w = Math.Max(1, ActualWidth - 46), h = ActualHeight;   // справа — место для подписи, чтобы линия на неё не налезала
+            dc.DrawRectangle(Brushes.Transparent, null, new Rect(0, 0, ActualWidth, h));
             double max = Math.Max(50, Max * 1.15);
             var pen = new Pen(W.Accent, 1.6) { LineJoin = PenLineJoin.Round };
             var grid = new Pen(W.Line, 1);
             dc.DrawLine(grid, new Point(0, h - 0.5), new Point(w, h - 0.5));
             dc.DrawLine(grid, new Point(0, h / 2), new Point(w, h / 2));
             var lbl = StatBar.Text(Math.Round(max / 2) + L.T(" мс", " ms"), W.Dim);
-            dc.DrawText(lbl, new Point(w - lbl.Width, h / 2 - lbl.Height - 1));
+            dc.DrawText(lbl, new Point(ActualWidth - lbl.Width, (h - lbl.Height) / 2));
             if (data.Length == 0) return;
             double step = w / data.Length;
             Point? prev = null;
@@ -198,13 +208,22 @@ namespace ZapretGui
                 int hr = (int)(x / Math.Max(1, ActualWidth) * 24);
                 if (hr < 0 || hr > 23) return;
                 tip.Content = hr.ToString("00") + ":00–" + ((hr + 1) % 24).ToString("00") + ":00  ·  " +
-                    (data[hr] < 0 ? L.T("нет данных", "no data") : L.T("перебои ", "problems ") + Math.Round(data[hr] * 100) + L.T("% времени", "% of the time"));
+                    HourBars.Share(data[hr]);
                 tip.HorizontalOffset = x + 12; tip.VerticalOffset = ActualHeight;
                 tip.IsOpen = true;
             };
             MouseLeave += delegate { tip.IsOpen = false; };
         }
         public void Set(double[] d) { data = d; InvalidateVisual(); }
+        // Текст подсказки: доля времени с перебоями.
+        internal static string Share(double v)
+        {
+            if (v < 0) return L.T("нет данных", "no data");
+            if (v == 0) return L.T("без перебоев", "no problems");
+            return L.T("перебои ", "problems ") + (v < 0.01 ? L.T("меньше 1", "under 1") : Math.Round(v * 100).ToString()) + L.T("% времени", "% of the time");
+        }
+        // «Всё хорошо» — приглушённый зелёный, как «работает» на полосах.
+        internal static Brush Calm { get { return new SolidColorBrush(W.A(W.Good.Color, 0.28)); } }
         protected override void OnRender(DrawingContext dc)
         {
             double w = ActualWidth, h = ActualHeight - 14;
@@ -215,12 +234,12 @@ namespace ZapretGui
                 double v = data[i];
                 var r = new Rect(i * bw + 1.5, 0, Math.Max(1, bw - 3), h);
                 dc.DrawRoundedRectangle(W.Bg, null, r, 3, 3);
-                if (v > 0)
+                if (v >= Stats.Noticeable)
                 {
                     double bh = Math.Max(3, h * Math.Min(1, v * 4));   // 25% времени с перебоями — полный столбик
                     dc.DrawRoundedRectangle(v >= 0.1 ? W.Danger : W.Warn, null, new Rect(r.X, h - bh, r.Width, bh), 3, 3);
                 }
-                else if (v == 0) dc.DrawRoundedRectangle(W.AccentLine, null, new Rect(r.X, h - 3, r.Width, 3), 1.5, 1.5);
+                else if (v >= 0) dc.DrawRoundedRectangle(Calm, null, new Rect(r.X, h - 3, r.Width, 3), 1.5, 1.5);
                 if (i % 3 == 0) dc.DrawText(StatBar.Text(i.ToString("00"), W.Dim), new Point(i * bw + 1, h + 1));
             }
         }
@@ -244,7 +263,7 @@ namespace ZapretGui
                 if (h < 0 || h > 23 || d < 0 || d > 6) { tip.IsOpen = false; return; }
                 double v = data[d, h];
                 tip.Content = Day(d, true) + ", " + h.ToString("00") + ":00–" + ((h + 1) % 24).ToString("00") + ":00  ·  " +
-                    (v < 0 ? L.T("нет данных", "no data") : L.T("перебои ", "problems ") + Math.Round(v * 100) + L.T("% времени", "% of the time"));
+                    HourBars.Share(v);
                 tip.HorizontalOffset = p.X + 12; tip.VerticalOffset = p.Y + 14; tip.IsOpen = true;
             };
             MouseLeave += delegate { tip.IsOpen = false; };
@@ -267,7 +286,7 @@ namespace ZapretGui
                 for (int h = 0; h < 24; h++)
                 {
                     double v = data[d, h];
-                    Brush b = v < 0 ? (Brush)W.Bg : v == 0 ? W.AccentLine : new SolidColorBrush(W.Mix(W.Warn.Color, W.Danger.Color, Math.Min(1, v * 3)));
+                    Brush b = v < 0 ? (Brush)W.Bg : v < Stats.Noticeable ? HourBars.Calm : new SolidColorBrush(W.Mix(W.Warn.Color, W.Danger.Color, Math.Min(1, v * 3)));
                     dc.DrawRoundedRectangle(b, null, new Rect(LabelW + h * cw + 1, d * 15 + 1, Math.Max(1, cw - 2), 13), 2.5, 2.5);
                 }
             }
@@ -332,7 +351,8 @@ namespace ZapretGui
         readonly TextBlock tYt, tDc, tOut, tOn, empty;
         readonly Grid table = new Grid();
         readonly StackPanel tableBox = new StackPanel();
-        readonly Action repaint;
+        readonly Action repaint, added;
+        bool stale, loading, closed;
 
         public StatsW(Window owner, Func<DateTime, List<StatRec>> loader) : base(L.T("Статистика", "Statistics"), owner)
         {
@@ -395,10 +415,10 @@ namespace ZapretGui
             sp.Children.Add(legend);
 
             // плитки
-            var tiles = new UniformGrid { Columns = 4 };
+            tiles = new UniformGrid { Columns = 4 };
             Func<string, TextBlock> tile = cap =>
             {
-                var b = new Border { Background = W.Surface, CornerRadius = new CornerRadius(12), Padding = new Thickness(12, 9, 12, 10), Margin = new Thickness(0, 0, 8, 0) };
+                var b = new Border { Background = W.Surface, CornerRadius = new CornerRadius(12), Padding = new Thickness(12, 9, 12, 10), Margin = new Thickness(0, 0, 8, 8) };
                 var st = new StackPanel();
                 st.Children.Add(W.T(cap, W.Small, W.Muted));
                 var v = W.T("—", W.Status, W.Text, true); v.Margin = new Thickness(0, 2, 0, 0);
@@ -411,7 +431,7 @@ namespace ZapretGui
             tDc = tile(L.T("Discord работал", "Discord up"));
             tOut = tile(L.T("Сбоев", "Outages"));
             tOn = tile(L.T("Обход включён", "Bypass on"));
-            ((Border)tiles.Children[3]).Margin = new Thickness(0);
+            tiles.Margin = new Thickness(0, 0, -8, -8);
             sp.Children.Add(tiles);
             weekCmp = W.T("", W.Small, W.Muted); weekCmp.Margin = new Thickness(2, 8, 0, 0); weekCmp.TextWrapping = TextWrapping.Wrap;
             sp.Children.Add(weekCmp);
@@ -424,8 +444,10 @@ namespace ZapretGui
                 var b = new Border { Background = W.Surface, CornerRadius = new CornerRadius(14), Padding = new Thickness(14, 10, 14, 10), Margin = new Thickness(0, 10, 0, 0) };
                 var st = new StackPanel();
                 var hg = new Grid();
+                hg.ColumnDefinitions.Add(new ColumnDefinition());
+                hg.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
                 hg.Children.Add(W.T(title, W.Body, W.Text));
-                if (note != null) { note.HorizontalAlignment = HorizontalAlignment.Right; hg.Children.Add(note); }
+                if (note != null) { note.Margin = new Thickness(10, 0, 0, 0); Grid.SetColumn(note, 1); hg.Children.Add(note); }
                 st.Children.Add(hg);
                 content.Margin = new Thickness(0, 8, 0, 0);
                 st.Children.Add(content);
@@ -495,17 +517,28 @@ namespace ZapretGui
                         // срок меняется сразу, окно остаётся открытым
                         Stats.KeepDays = dd;
                         Journal.Add(L.T("Статистика хранится ", "Statistics kept for ") + dd + L.T(" дней", " days"));
-                        tabs[2].Text = AllLabel();
+                        SyncAllTab();
                         fillKeep();
-                        Select(cur);
+                        Select(dd == 7 && cur == 2 ? 1 : cur);
                     };
                     keepRow.Children.Add(l);
                 }
                 keepRow.Children.Add(W.T(L.T("дней", "days"), W.Small, W.Dim));
             };
             fillKeep();
+            foot.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            foot.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             foot.Children.Add(keepRow);
             sp.Children.Add(foot);
+            // узкая страница: плитки в два ряда, «Хранить» — отдельной строкой
+            sp.SizeChanged += delegate
+            {
+                bool narrow = sp.ActualWidth < 500;
+                tiles.Columns = narrow ? 2 : 4;
+                Grid.SetRow(keepRow, narrow ? 1 : 0);
+                keepRow.HorizontalAlignment = narrow ? HorizontalAlignment.Left : HorizontalAlignment.Right;
+            };
+            body = sp;
 
             // длинное окно — с прокруткой
             // окно можно растягивать: полосы и графики подстраиваются под ширину, остальное прокручивается
@@ -519,16 +552,61 @@ namespace ZapretGui
             Height = Math.Min(1100 * k, SystemParameters.WorkArea.Height * 0.9);
             repaint = () => { barYt.InvalidateVisual(); barDc.InvalidateVisual(); barStrat.InvalidateVisual(); axis.InvalidateVisual(); ping.InvalidateVisual(); hours.InvalidateVisual(); heat.InvalidateVisual(); lines.InvalidateVisual(); };
             W.Changed += repaint;
-            Closed += delegate { W.Changed -= repaint; };
+            // новая запись (раз в минуту) — страница обновляется сама; пока её не видно, ждём, когда покажут
+            added = () => { stale = true; Refresh(); };
+            Stats.Added += added;
+            barYt.IsVisibleChanged += delegate { Refresh(); };
+            Closed += delegate { closed = true; W.Changed -= repaint; Stats.Added -= added; };
+            SyncAllTab();
             Select(0);
         }
 
+        readonly StackPanel body;
+        readonly UniformGrid tiles;
+        // на странице большого окна ширину задаёт страница
+        protected override void OnEmbed(FrameworkElement content) { body.MinWidth = 0; }
+
+        // «Всё» при сроке 7 дней — то же самое, что «Неделя».
+        void SyncAllTab()
+        {
+            tabs[2].Text = AllLabel();
+            tabs[2].Visibility = Stats.KeepDays == 7 ? Visibility.Collapsed : Visibility.Visible;
+        }
+
+        // Перечитать записи в фоне (за 90 дней их много) и показать.
+        void Refresh()
+        {
+            if (!stale || loading || closed || !barYt.IsVisible) return;
+            stale = false; loading = true;
+            int range = cur;
+            DateTime from = FromOf(range);
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate
+            {
+                List<StatRec> recs = null, prev = null;
+                try { recs = load(from); if (range == 1) prev = load(from.AddDays(-7)); } catch { }
+                Dispatcher.BeginInvoke((Action)delegate
+                {
+                    loading = false;
+                    if (closed) return;
+                    if (recs != null && cur == range && FromOf(range) == from) Show(range, from, recs, prev);
+                    else if (recs != null) stale = true;   // пока читали, выбрали другую вкладку или сменился день
+                    Refresh();
+                });
+            });
+        }
+
+        static DateTime FromOf(int range) { return range == 0 ? DateTime.Today : DateTime.Today.AddDays(range == 1 ? -6 : -(Stats.KeepDays - 1)); }
+
         public void Select(int range)
+        {
+            DateTime from = FromOf(range);
+            Show(range, from, load(from), range == 1 ? load(from.AddDays(-7)) : null);
+        }
+
+        void Show(int range, DateTime from, List<StatRec> recs, List<StatRec> before)
         {
             for (int i = 0; i < tabs.Length; i++) tabs[i].On = i == range;
             DateTime to = DateTime.Today.AddDays(1);
-            DateTime from = range == 0 ? DateTime.Today : DateTime.Today.AddDays(range == 1 ? -6 : -(Stats.KeepDays - 1));
-            var recs = load(from);
 
             var ticks = new List<Tuple<DateTime, string>>();
             var div = new List<DateTime>();
@@ -564,7 +642,7 @@ namespace ZapretGui
                 : by.Count == 0 ? L.T("Обход за этот период не включался.", "The bypass was not on during this period.") : "";
             empty.Visibility = empty.Text == "" ? Visibility.Collapsed : Visibility.Visible;
 
-            cur = range; lastRecs = recs; lastFrom = from; lastTo = to;
+            cur = range; lastRecs = recs;
             extra.Visibility = recs.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
             // пинг: сутки — по 15 минут, неделя — по часу, дольше — по 4 часа
             int buckets = range == 0 ? 96 : range == 1 ? 168 : (int)Math.Max(1, (to - from).TotalHours / 4);
@@ -599,23 +677,23 @@ namespace ZapretGui
 
             // сравнение с прошлой неделей
             weekCmp.Text = "";
-            if (range == 1)
+            if (range == 1 && before != null)
             {
                 DateTime pf = from.AddDays(-7), pt = from;
-                var prev = load(pf).Where(r => r.T < pt).ToList();
+                var prev = before.Where(r => r.T < pt).ToList();
                 double pyt = Stats.UpPct(prev, 0, pf, pt), pdc = Stats.UpPct(prev, 1, pf, pt);
-                if (pyt >= 0 && yt >= 0)
+                if (pyt >= 0 && yt >= 0 && Stats.EnoughToCompare(prev))
                 {
                     Func<double, double, string> diff = (a, b) => { int d = (int)Math.Round(a - b); return d == 0 ? L.T("так же", "same") : (d > 0 ? "+" : "") + d + "%"; };
                     weekCmp.Text = L.T("По сравнению с прошлой неделей: YouTube ", "Compared to last week: YouTube ") + diff(yt, pyt) +
                                    (pdc >= 0 && dc >= 0 ? ", Discord " + diff(dc, pdc) : "") + L.T(" (было ", " (was ") + Pct(pyt) + (pdc >= 0 ? " / " + Pct(pdc) : "") + ")";
-                    weekCmp.Foreground = yt >= pyt ? W.Good : W.Warn;
+                    int dy = (int)Math.Round(yt - pyt), dd = pdc >= 0 && dc >= 0 ? (int)Math.Round(dc - pdc) : 0;
+                    weekCmp.Foreground = Math.Min(dy, dd) < 0 ? W.Warn : Math.Max(dy, dd) > 0 ? W.Good : W.Muted;
                 }
             }
         }
 
         int cur;
-        DateTime lastFrom, lastTo;
         static string AllLabel() { return Stats.KeepDays == 30 ? L.T("Месяц", "Month") : Stats.KeepDays == 90 ? L.T("90 дней", "90 days") : L.T("Всё", "All"); }
 
         void FillOutages(List<StatRec> recs, DateTime from, DateTime to)
@@ -629,9 +707,9 @@ namespace ZapretGui
             {
                 var s = x.Item2;
                 var g = new Grid { Margin = new Thickness(0, 2, 0, 2) };
-                foreach (double w in new[] { 70.0, 170, 90 }) g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(w) });
+                foreach (double w in new[] { 66.0, 142, 84 }) g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(w) });
                 g.ColumnDefinitions.Add(new ColumnDefinition());
-                Action<int, string, Brush> c = (col, t, b) => { var tb = W.T(t, W.Small, b); Grid.SetColumn(tb, col); g.Children.Add(tb); };
+                Action<int, string, Brush> c = (col, t, b) => { var tb = W.T(t, W.Small, b); if (col == 3) tb.ToolTip = t; Grid.SetColumn(tb, col); g.Children.Add(tb); };
                 c(0, x.Item1, s.Kind == 5 ? W.Danger : W.Warn);
                 c(1, s.From.ToString(s.From.Date == DateTime.Today ? "HH:mm" : "dd.MM HH:mm") + " – " + s.To.ToString("HH:mm"), W.Text);
                 c(2, Dur((s.To - s.From).TotalSeconds), W.Muted);
@@ -671,12 +749,12 @@ namespace ZapretGui
         {
             table.Children.Clear(); table.RowDefinitions.Clear(); table.ColumnDefinitions.Clear();
             table.ColumnDefinitions.Add(new ColumnDefinition());
-            foreach (int wd in new[] { 96, 76, 76, 70 }) table.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(wd) });
+            for (int i = 0; i < 4; i++) table.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });   // по содержимому: на узкой странице остаётся место для названия
             Action<int, int, string, Brush, bool> cell = (r, c, text, b, right) =>
             {
                 var t = W.T(text, r == 0 ? W.Small : W.Body, b);
-                t.Margin = new Thickness(0, r == 0 ? 2 : 6, 0, r == 0 ? 4 : 6);
-                if (right) t.HorizontalAlignment = HorizontalAlignment.Right;
+                t.Margin = new Thickness(right ? 16 : 0, r == 0 ? 2 : 6, 0, r == 0 ? 4 : 6);
+                if (right) t.HorizontalAlignment = HorizontalAlignment.Right; else t.ToolTip = text;
                 Grid.SetRow(t, r); Grid.SetColumn(t, c); table.Children.Add(t);
             };
             table.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
