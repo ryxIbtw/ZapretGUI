@@ -335,6 +335,12 @@ namespace ZapretGui
         }
     }
 
+    // Нечем проверить скачанный файл: контрольной суммы нет. Ставить можно, только если человек согласится.
+    class NoChecksumException : Exception
+    {
+        public NoChecksumException() : base(L.T("На GitHub нет контрольной суммы — установка отменена", "GitHub has no checksum — cancelled")) { }
+    }
+
     static class SelfUpdate
     {
         const string Api = "https://api.github.com/repos/ryxIbtw/ZapretGUI/releases/latest";
@@ -352,19 +358,22 @@ namespace ZapretGui
             return new Version(int.Parse(m.Groups[1].Value), int.Parse(m.Groups[2].Value), m.Groups[3].Success ? int.Parse(m.Groups[3].Value) : 0);
         }
 
-        // Последний релиз: номер версии, ссылка на ZapretGUI.exe и на файл с его SHA256 (null, если в релизе его нет).
+        // Последний релиз: номер версии, ссылка на ZapretGUI.exe и на файл с его SHA256.
+        // Файла нет — вместо ссылки «sha256:…» из GitHub (поле digest); нет и его — null.
         // Бросает исключение, если GitHub недоступен.
         public static Version Latest(out string exeUrl, out string shaUrl)
         {
             var rel = Json.Obj(Zapret.Download(Api, 10000));
             string tag = Json.Str(rel, "tag_name");
             exeUrl = null; shaUrl = null;
+            string digest = null;
             foreach (var a in Json.Arr(rel, "assets"))
             {
                 string name = Json.Str(a, "name"), url = Json.Str(a, "browser_download_url");
-                if (name == "ZapretGUI.exe") exeUrl = url;
+                if (name == "ZapretGUI.exe") { exeUrl = url; digest = Json.Str(a, "digest"); }
                 else if (name == "ZapretGUI.exe.sha256") shaUrl = url;
             }
+            if (shaUrl == null && Zapret.DigestSha256(digest) != null) shaUrl = digest;
             if (tag == null || exeUrl == null) throw new Exception(L.T("В релизе не найден ZapretGUI.exe", "ZapretGUI.exe not found in the release"));
             return Parse(tag);
         }
@@ -432,11 +441,13 @@ namespace ZapretGui
             try { return Sha256(File.ReadAllBytes(path)); } catch { return null; }
         }
 
-        // Скачивает новую версию и, если в релизе есть контрольная сумма, сверяет её до установки.
-        public static void DownloadAndInstall(string exePath, string exeUrl, string shaUrl)
+        // Скачивает новую версию и сверяет контрольную сумму до установки.
+        // Суммы нет — не ставит, если человек на это не согласился (allowUnverified).
+        public static void DownloadAndInstall(string exePath, string exeUrl, string shaUrl, bool allowUnverified)
         {
-            string expected = null;
-            if (shaUrl != null)
+            if (shaUrl == null && !allowUnverified) throw new NoChecksumException();
+            string expected = Zapret.DigestSha256(shaUrl);
+            if (shaUrl != null && expected == null)
             {
                 var m = System.Text.RegularExpressions.Regex.Match(Zapret.Download(shaUrl, 10000), "[0-9a-fA-F]{64}");
                 if (!m.Success) throw new Exception(L.T("Файл контрольной суммы в релизе повреждён — обновление отменено", "The checksum file in the release is broken — update cancelled"));

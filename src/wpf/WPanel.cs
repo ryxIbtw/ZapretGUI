@@ -489,6 +489,7 @@ namespace ZapretGui
                 else if (netYt < 0) { t = L.T("Обход включён", "Bypass is on"); s = L.T("нажмите на YouTube или Discord, чтобы проверить", "click YouTube or Discord to check") + tail; b = W.Accent; }
                 else if (!netUp) { t = L.T("Нет интернета", "No internet"); s = L.T("не открывается ни один сайт — проверьте подключение", "no site opens — check your connection"); b = W.Warn; }
                 else if (netYt >= 0.99f && netDc >= 0.99f) { t = L.T("Обход работает", "Bypass works"); s = L.T("YouTube и Discord открываются", "YouTube and Discord open") + tail; b = W.Good; }
+                else if (vpnFake != null) { t = L.T("Обход включён", "Bypass is on"); s = L.T("проверки идут через VPN и не показывают, работает ли обход", "checks go through a VPN and don't show whether the bypass works"); b = W.Accent; }
                 else
                 {
                     var bad = new List<string>();

@@ -172,12 +172,23 @@ namespace ZapretGui
                 L.T("\n\nЧасто их удаляет антивирус — добавьте папку zapret в его исключения.\n\nСкачать недостающие файлы из последнего релиза zapret? Ваши списки и настройки не меняются.",
                     "\n\nAn antivirus often removes them — add the zapret folder to its exclusions.\n\nDownload the missing files from the latest zapret release? Your lists and settings are not changed.");
             if (AskW.Show(this, msg, L.T("Файлы zapret", "zapret files"), MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
+            RestoreFiles(missing, false);
+        }
+
+        void RestoreFiles(List<string> missing, bool allowUnverified)
+        {
             string root = z.Root;
-            RunOp(L.T("Восстановление файлов zapret…", "Restoring zapret files…"), false, () => Zapret.InstallFresh(root), () =>
+            RunOp(L.T("Восстановление файлов zapret…", "Restoring zapret files…"), false, () => Zapret.InstallFresh(root, allowUnverified), () =>
             {
                 Journal.Add(L.T("Файлы zapret восстановлены: ", "zapret files restored: ") + string.Join(", ", missing));
                 Toast(L.T("Файлы zapret восстановлены", "zapret files restored"));
                 strategies = z.Strategies();
+            }, ex =>
+            {
+                if (!(ex is NoChecksumException)) return false;
+                if (AskW.Show(this, L.T("Скачать файлы без проверки?", "Download the files without a check?") + NoChecksumWarning, L.T("Файлы zapret", "zapret files"),
+                        MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes) RestoreFiles(missing, true);
+                return true;
             });
         }
 

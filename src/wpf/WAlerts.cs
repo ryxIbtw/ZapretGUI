@@ -26,7 +26,7 @@ namespace ZapretGui
 
         // ---------- значок и подсказка в трее ----------
 
-        bool NetProblem { get { return running && netUp && netYt >= 0 && (netYt < 0.99f || netDc < 0.99f); } }
+        bool NetProblem { get { return running && netUp && vpnFake == null && netYt >= 0 && (netYt < 0.99f || netDc < 0.99f); } }
 
         System.Drawing.Icon TrayIcon()
         {
@@ -52,8 +52,10 @@ namespace ZapretGui
 
         // ---------- после каждой проверки сайтов ----------
 
-        void OnNetResult(bool ok, bool net)
+        void OnNetResult(bool ok, bool net, bool vpn)
         {
+            // проверка шла через VPN: об обходе она ничего не говорит — не уведомлять и не менять стратегию
+            if (vpn) { badStreak = 0; justStarted = false; HideBanner(2); return; }
             if (!running || picking || busy) { badStreak = 0; justStarted = false; return; }
             string bad = BrokenNames();
 
@@ -114,13 +116,36 @@ namespace ZapretGui
                 Balloon(L.T("Автовосстановление не помогло", "Auto-recovery didn't help"), L.T("Ни одна стратегия не заработала. Попробуйте диагностику.", "No strategy worked. Try diagnostics."), WF.ToolTipIcon.Error);
                 string back = autoTried[0];
                 autoTried.Clear(); badStreak = 0;
-                if (back != selected) SelectStrategy(back);
+                if (back != selected) SwitchAuto(back);
                 return;
             }
             autoTried.Add(next);
             badStreak = 0;
             Journal.Add(L.T("Автовосстановление: пробую ", "Auto-recovery: trying ") + next);
-            SelectStrategy(next);
+            SwitchAuto(next);
+        }
+
+        // Сменить стратегию без человека: если новая не запустилась — вернуть ту, что работала до неё, чтобы не остаться без обхода.
+        void SwitchAuto(string name)
+        {
+            string back = selected, prev = Prefs.Get("PrevStrategy", "");
+            SelectStrategy(name, ex =>
+            {
+                Journal.Add(L.T("Автовосстановление: ", "Auto-recovery: ") + name + L.T(" не запустилась, возвращаю ", " did not start, going back to ") + back);
+                selected = back;
+                Prefs.Set("Strategy", back); Prefs.Set("PrevStrategy", prev);
+                if (picker != null) picker.SetValue(back);
+                SyncFlyout();
+                Start(ex2 =>
+                {
+                    // не запустилась и прежняя — дальше пробует сторож, а если он выключен, сказать человеку
+                    autoTried.Clear();
+                    if (WatchdogOn) guard.RestartFailed(DateTime.Now);
+                    else Balloon(L.T("Обход выключен", "Bypass is off"), L.T("Автовосстановление не смогло его запустить. Откройте программу.", "Auto-recovery could not start it. Open the app."), WF.ToolTipIcon.Error);
+                    return true;
+                });
+                return true;
+            });
         }
 
         // ---------- тихая диагностика при запуске ----------

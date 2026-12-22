@@ -46,7 +46,7 @@ namespace ZapretGui
 
         Brush BrushOf(StatSeg s)
         {
-            if (s.Kind == 1 || s.Kind == 2) return W.Knob;
+            if (s.Kind == -1 || s.Kind == 1 || s.Kind == 2) return W.Knob;
             if (s.Kind == 4) return W.Warn;
             if (s.Kind == 5) return W.Danger;
             if (!strategyBand) return W.Good;
@@ -104,7 +104,7 @@ namespace ZapretGui
             if (strategyBand) what = hit.Strategy;
             else
             {
-                what = hit.Kind == 1 ? L.T("обход выключен", "bypass off") : hit.Kind == 2 ? L.T("нет интернета", "no internet") :
+                what = hit.Kind == -1 ? L.T("проверка шла через VPN — не считается", "checked through a VPN — not counted") : hit.Kind == 1 ? L.T("обход выключен", "bypass off") : hit.Kind == 2 ? L.T("нет интернета", "no internet") :
                        hit.Kind == 3 ? L.T("работает", "working") : hit.Kind == 4 ? L.T("работает частично", "partly working") : L.T("не открывается", "unreachable");
                 if (hit.AvgMs >= 0) what += "  ·  " + hit.AvgMs + L.T(" мс", " ms");
             }
@@ -569,7 +569,7 @@ namespace ZapretGui
             // пинг: сутки — по 15 минут, неделя — по часу, дольше — по 4 часа
             int buckets = range == 0 ? 96 : range == 1 ? 168 : (int)Math.Max(1, (to - from).TotalHours / 4);
             ping.Set(Stats.PingSeries(recs, from, to, buckets));
-            var all = recs.Where(r => r.On && r.Net).SelectMany(r => new[] { r.YtMs, r.DcMs }).Where(m => m >= 0).ToList();
+            var all = recs.Where(r => r.Judged).SelectMany(r => new[] { r.YtMs, r.DcMs }).Where(m => m >= 0).ToList();
             pingNote.Text = all.Count == 0 ? "" : L.T("в среднем ", "average ") + (int)all.Average() + L.T(" мс", " ms");
             hours.Set(Stats.FailByHour(recs, from, to));
             heat.Set(Stats.FailByWeekdayHour(recs, from, to));

@@ -15,8 +15,8 @@ using WF = System.Windows.Forms;
 [assembly: AssemblyCompany("ryxIbtw")]
 [assembly: AssemblyCopyright("© ryxIbtw")]
 [assembly: AssemblyDescription("Интерфейс для zapret-discord-youtube by Flowseal. GUI by ryxIbtw")]
-[assembly: AssemblyVersion("3.2.2.0")]
-[assembly: AssemblyFileVersion("3.2.2.0")]
+[assembly: AssemblyVersion("3.2.3.0")]
+[assembly: AssemblyFileVersion("3.2.3.0")]
 
 namespace ZapretGui
 {
@@ -170,25 +170,12 @@ namespace ZapretGui
                     "Zapret", MessageBoxButton.YesNo, warn != null ? MessageBoxImage.Warning : MessageBoxImage.Question);
                 if (a != MessageBoxResult.Yes) continue;
 
-                Exception err = null;
-                var wait = new Window { Title = "Zapret", Width = 360, Height = 120, WindowStartupLocation = WindowStartupLocation.CenterScreen, ResizeMode = ResizeMode.NoResize,
-                    Background = W.Bg, Content = new System.Windows.Controls.TextBlock { Text = L.T("Скачиваю zapret…", "Downloading zapret…"), Foreground = W.Text, FontSize = 14,
-                        HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center } };
-                var th = new Thread(() =>
-                {
-                    try
-                    {
-                        // папка новая или пустая (так выбирает InstallTarget): сначала закрыть её от записи без прав администратора, потом класть файлы
-                        Directory.CreateDirectory(target);
-                        try { FolderAcl.Harden(target); }
-                        catch (Exception ex) { Journal.Add(L.T("Не удалось защитить права на папку ", "Could not protect permissions of ") + target + ": " + ex.Message); }
-                        Zapret.InstallFresh(target);
-                    }
-                    catch (Exception ex) { err = ex; }
-                    wait.Dispatcher.BeginInvoke((Action)wait.Close);
-                }) { IsBackground = true };
-                wait.Loaded += delegate { th.Start(); };
-                wait.ShowDialog();
+                Exception err = DownloadZapret(target, false);
+                if (err is NoChecksumException &&
+                    AskW.Show(null, L.T("На GitHub нет контрольной суммы zapret, поэтому проверить, что он скачался без подмены, не получится. Всё равно установить?",
+                            "GitHub has no checksum for zapret, so there is no way to check that the download was not tampered with. Install anyway?"),
+                        "Zapret", MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes)
+                    err = DownloadZapret(target, true);
                 if (err == null && Zapret.IsValidRoot(target))
                 {
                     Journal.Add(L.T("zapret скачан в ", "zapret downloaded to ") + target);
@@ -199,6 +186,31 @@ namespace ZapretGui
                     "Zapret", MessageBoxButton.OK, MessageBoxImage.Warning);
                 return "";
             }
+        }
+
+        // Скачать zapret в папку target, пока на экране окно «Скачиваю…». Возвращает ошибку или null.
+        static Exception DownloadZapret(string target, bool allowUnverified)
+        {
+            Exception err = null;
+            var wait = new Window { Title = "Zapret", Width = 360, Height = 120, WindowStartupLocation = WindowStartupLocation.CenterScreen, ResizeMode = ResizeMode.NoResize,
+                Background = W.Bg, Content = new System.Windows.Controls.TextBlock { Text = L.T("Скачиваю zapret…", "Downloading zapret…"), Foreground = W.Text, FontSize = 14,
+                    HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center } };
+            var th = new Thread(() =>
+            {
+                try
+                {
+                    // папка новая или пустая (так выбирает InstallTarget): сначала закрыть её от записи без прав администратора, потом класть файлы
+                    Directory.CreateDirectory(target);
+                    try { FolderAcl.Harden(target); }
+                    catch (Exception ex) { Journal.Add(L.T("Не удалось защитить права на папку ", "Could not protect permissions of ") + target + ": " + ex.Message); }
+                    Zapret.InstallFresh(target, allowUnverified);
+                }
+                catch (Exception ex) { err = ex; }
+                wait.Dispatcher.BeginInvoke((Action)wait.Close);
+            }) { IsBackground = true };
+            wait.Loaded += delegate { th.Start(); };
+            wait.ShowDialog();
+            return err;
         }
 
         // zapret уже есть: выбрать его папку и переехать туда.

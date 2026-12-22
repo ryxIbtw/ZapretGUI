@@ -318,7 +318,13 @@ namespace ZapretGui
                     Post(() =>
                     {
                         if (busy) return;
-                        RunOp(L.T("Обновление ZapretGUI…", "Updating ZapretGUI…"), false, () => SelfUpdate.DownloadAndInstall(exe, url, sha), () =>
+                        if (sha == null)   // без контрольной суммы — только если человек согласится
+                        {
+                            Journal.Add(L.T("Автообновление ZapretGUI отложено: в релизе нет контрольной суммы", "ZapretGUI auto-update postponed: no checksum in the release"));
+                            ShowBanner(L.T("Вышла ZapretGUI v", "ZapretGUI v") + latest.ToString(3) + L.T("", " is out"), L.T("Обновить", "Update"), UpdateGui, W.Accent, 0);
+                            return;
+                        }
+                        RunOp(L.T("Обновление ZapretGUI…", "Updating ZapretGUI…"), false, () => SelfUpdate.DownloadAndInstall(exe, url, sha, false), () =>
                         {
                             Journal.Add(L.T("ZapretGUI обновлён автоматически до v", "ZapretGUI auto-updated to v") + latest.ToString(3));
                             RestartSelf();

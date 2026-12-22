@@ -730,8 +730,9 @@ namespace ZapretGui
         }
 
         // Скачать zip (сверив SHA256, если он известен), распаковать в work\x и вернуть папку внутри архива, где лежит service.bat.
-        static string DownloadRelease(string zipUrl, string sha256, string work)
+        static string DownloadRelease(string zipUrl, string sha256, string work, bool allowUnverified)
         {
+            if (sha256 == null && !allowUnverified) throw new NoChecksumException();
             string zip = Path.Combine(work, "release.zip");
             ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072;
             using (var wc = new WebClient()) { wc.Headers["User-Agent"] = "ZapretGUI"; wc.DownloadFile(zipUrl, zip); }
@@ -766,14 +767,15 @@ namespace ZapretGui
 
         // Первый запуск без zapret (или восстановление пропавших файлов): скачать последний релиз Flowseal в папку dir.
         // Уже лежащие в папке файлы не перезаписываются.
-        public static void InstallFresh(string dir)
+        // allowUnverified — человек согласился ставить без контрольной суммы (GitHub её не дал).
+        public static void InstallFresh(string dir, bool allowUnverified = false)
         {
             string url, sha;
             new Zapret(dir).LatestRelease(out url, out sha);
             string work = NewWorkDir(dir);
             try
             {
-                string src = DownloadRelease(url, sha, work);
+                string src = DownloadRelease(url, sha, work, allowUnverified);
                 foreach (string f in Directory.GetFiles(src, "*", SearchOption.AllDirectories))
                 {
                     string rel = f.Substring(src.Length).TrimStart('\\');
@@ -785,34 +787,47 @@ namespace ZapretGui
             finally { try { Directory.Delete(work, true); } catch { } }
         }
 
-        public void UpdateFrom(string zipUrl) { UpdateFrom(zipUrl, null); }
-
-        // Скачивает zip релиза и раскладывает поверх текущей папки,
-        // сохраняя пользовательские списки, настройки и активные fake-файлы.
-        // Обход перед вызовом должен быть остановлен. Возвращает перенесённые свои стратегии (если формат zapret сменился).
-        public List<string> UpdateFrom(string zipUrl, string sha256)
+        // Скачанный и проверенный релиз zapret, готовый к установке.
+        public class UpdatePackage
         {
+            public string Work, Src;   // временная папка и папка внутри неё, где лежит service.bat
+            public void Delete() { try { Directory.Delete(Work, true); } catch { } }
+        }
+
+        // Скачать и проверить релиз. Сам zapret не меняется, поэтому обход в это время может работать.
+        public UpdatePackage PrepareUpdate(string zipUrl, string sha256, bool allowUnverified)
+        {
+            var p = new UpdatePackage { Work = NewWorkDir(Root) };
+            try { p.Src = DownloadRelease(zipUrl, sha256, p.Work, allowUnverified); return p; }
+            catch { p.Delete(); throw; }
+        }
+
+        // Раскладывает файлы релиза поверх текущей папки. Списки, настройки и активные fake-файлы пользователя не трогает.
+        // Обход перед вызовом должен быть остановлен. Если что-то не получилось — возвращает всё как было и бросает исключение.
+        // Возвращает перенесённые свои стратегии (если формат zapret сменился).
+        public List<string> ApplyUpdate(UpdatePackage p)
+        {
+            string src = p.Src, backup = Path.Combine(p.Work, "backup");
             var movedCustom = new List<string>();
-            string work = NewWorkDir(Root);
+            bool toV2 = !IsV2 && File.Exists(Path.Combine(src, @"bin\winws2.exe"));
+
+            // service.bat (в нём номер версии) — последним: если выключат ПК посреди копирования, программа снова предложит обновиться
+            var rels = Directory.GetFiles(src, "*", SearchOption.AllDirectories).Select(f => f.Substring(src.Length).TrimStart('\\'))
+                .Where(rel => !IsUserFile(rel)).OrderBy(rel => rel.Equals("service.bat", StringComparison.OrdinalIgnoreCase) ? 1 : 0).ToList();
+
+            // сначала копии всех файлов, которые будут заменены; пока ничего не меняется
+            foreach (string rel in rels)
+            {
+                string cur = Path.Combine(Root, rel), b = Path.Combine(backup, rel);
+                if (!File.Exists(cur)) continue;
+                Directory.CreateDirectory(Path.GetDirectoryName(b));
+                File.Copy(cur, b, true);
+            }
+
+            var moved = new List<KeyValuePair<string, string>>();   // стратегии: откуда → куда
+            var touched = new List<string>();
             try
             {
-                string src = DownloadRelease(zipUrl, sha256, work);
-                bool toV2 = !IsV2 && File.Exists(Path.Combine(src, @"bin\winws2.exe"));
-
-                var keep = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
-                Action<string> save = rel =>
-                {
-                    string p = Path.Combine(Root, rel);
-                    if (File.Exists(p)) keep[rel] = File.ReadAllBytes(p);
-                };
-                foreach (string f in FilesIn(Lists, "*-user.txt")) save(Path.Combine("lists", Path.GetFileName(f)));
-                save(@"lists\ipset-all.txt");
-                save(@"lists\ipset-all.txt.backup");
-                save(@"utils\game_filter.enabled");
-                save(@"utils\youtube_ws.enabled");
-                foreach (string f in FilesIn(Bin, "ACTIVE_*.bin")) save(Path.Combine("bin", Path.GetFileName(f)));
-                var flags = new HashSet<string>(FilesIn(Utils, "*.enabled").Select(f => Path.GetFileName(f)), StringComparer.OrdinalIgnoreCase);
-
                 // стратегии, которых больше нет в релизе, не удаляем, а переносим в old-strategies\v<старая версия>
                 var newBats = new HashSet<string>(Directory.GetFiles(src, "*.bat").Select(f => Path.GetFileName(f)), StringComparer.OrdinalIgnoreCase);
                 string oldVer = LocalVersion;
@@ -829,22 +844,71 @@ namespace ZapretGui
                     if (custom && !toV2) continue;
                     string dst = custom ? archive + "-custom" : archive;
                     Directory.CreateDirectory(dst);
-                    File.Move(f, FreeName(dst, fn));
+                    string to = FreeName(dst, fn);
+                    File.Move(f, to);
+                    moved.Add(new KeyValuePair<string, string>(f, to));
                     if (custom) movedCustom.Add(Path.GetFileNameWithoutExtension(fn));
                 }
 
-                CopyDir(src, Root);
-
-                foreach (var kv in keep) File.WriteAllBytes(Path.Combine(Root, kv.Key), kv.Value);
-                foreach (string f in FilesIn(Utils, "*.enabled"))
-                    if (!flags.Contains(Path.GetFileName(f))) File.Delete(f);
+                foreach (string rel in rels)
+                {
+                    string target = Path.Combine(Root, rel);
+                    Directory.CreateDirectory(Path.GetDirectoryName(target));
+                    touched.Add(rel);
+                    CopyFile(Path.Combine(src, rel), target);
+                }
+            }
+            catch (Exception ex)
+            {
+                var left = UndoUpdate(backup, touched, moved);
+                if (left.Count == 0)
+                    throw new Exception(ex.Message + L.T("\n\nПрежняя версия zapret возвращена.", "\n\nThe previous zapret version is restored."));
+                // вернулось не всё — копии прежних файлов не удалять вместе с временной папкой
+                string kept = Path.Combine(Root, "update-backup-" + DateTime.Now.ToString("yyyyMMdd-HHmmss"));
+                try { Directory.Move(backup, kept); } catch { kept = "?"; }
+                throw new Exception(ex.Message + L.T("\n\nНе удалось вернуть файлы: ", "\n\nCould not restore: ") + string.Join(", ", left) +
+                    L.T("\nПрежние файлы лежат в папке ", "\nThe previous files are in ") + kept);
+            }
+            finally
+            {
                 ipsetCache = null;
                 wsModes = null;
             }
-            finally { try { Directory.Delete(work, true); } catch { } }
             return movedCustom;
         }
 
+        // Файл релиза, который не должен заменить своё у пользователя: списки, IPSet, активные fake-файлы, включённые настройки (utils\*.enabled).
+        bool IsUserFile(string rel)
+        {
+            string dir = Path.GetDirectoryName(rel).ToLowerInvariant(), name = Path.GetFileName(rel).ToLowerInvariant();
+            if (dir == "utils" && name.EndsWith(".enabled")) return true;   // и новые из релиза не включаем
+            bool own = dir == "lists" && (name.EndsWith("-user.txt") || name == "ipset-all.txt" || name == "ipset-all.txt.backup") ||
+                       dir == "bin" && name.StartsWith("active_") && name.EndsWith(".bin");
+            return own && File.Exists(Path.Combine(Root, rel));
+        }
+
+        // Вернуть папку zapret, какой она была до обновления. Возвращает файлы, которые вернуть не удалось.
+        List<string> UndoUpdate(string backup, List<string> touched, List<KeyValuePair<string, string>> moved)
+        {
+            var left = new List<string>();
+            foreach (string rel in touched)
+            {
+                string cur = Path.Combine(Root, rel), b = Path.Combine(backup, rel);
+                try
+                {
+                    if (!File.Exists(b)) { if (File.Exists(cur)) File.Delete(cur); }   // файла до обновления не было
+                    else
+                    {
+                        string was = SelfUpdate.FileSha256(b);
+                        if (was == null || SelfUpdate.FileSha256(cur) != was) CopyFile(b, cur);
+                    }
+                }
+                catch { left.Add(rel); }
+            }
+            foreach (var m in moved)
+                try { File.Move(m.Value, m.Key); } catch { left.Add(Path.GetFileName(m.Key)); }
+            return left;
+        }
         // Путь в папке dir, не занятый другим файлом: «name.bat», «name (2).bat», «name (3).bat»…
         static string FreeName(string dir, string fileName)
         {
@@ -871,26 +935,20 @@ namespace ZapretGui
             return null;
         }
 
-        static void CopyDir(string src, string dst)
+        // Копирование с ожиданием: только что остановленный winws или антивирус может ещё держать файл.
+        static void CopyFile(string src, string dst)
         {
-            Directory.CreateDirectory(dst);
-            foreach (string f in Directory.GetFiles(src))
+            for (int attempt = 0; ; attempt++)
             {
-                string target = Path.Combine(dst, Path.GetFileName(f));
-                for (int attempt = 0; ; attempt++)
+                try { File.Copy(src, dst, true); return; }
+                catch (Exception ex)
                 {
-                    try { File.Copy(f, target, true); break; }
-                    catch (IOException)
-                    {
-                        if (attempt >= 10) throw new Exception(L.T("Файл занят: ", "File is in use: ") + target);
-                        Thread.Sleep(500);
-                    }
+                    if (!(ex is IOException || ex is UnauthorizedAccessException)) throw;
+                    if (attempt >= 10) throw new Exception(L.T("Файл занят: ", "File is in use: ") + dst);
+                    Thread.Sleep(500);
                 }
             }
-            foreach (string d in Directory.GetDirectories(src))
-                CopyDir(d, Path.Combine(dst, Path.GetFileName(d)));
         }
-
         internal static string Download(string url, int timeout)
         {
             ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072; // TLS 1.2

@@ -104,7 +104,19 @@ namespace ZapretGui
         }
 
         static string Escape(string s) { return s.Replace("\\", "\\\\").Replace("\r", "").Replace("\n", "\\n"); }
-        static string Unescape(string s) { return s.Replace("\\n", "\n").Replace("\\\\", "\\"); }
+        // За один проход: иначе «C:\\new» (так записан путь C:\new) читался бы как «C:», перенос строки и «ew».
+        static string Unescape(string s)
+        {
+            var sb = new StringBuilder(s.Length);
+            for (int i = 0; i < s.Length; i++)
+            {
+                char next = s[i] == '\\' && i + 1 < s.Length ? s[i + 1] : '\0';
+                if (next == '\\') { sb.Append('\\'); i++; }
+                else if (next == 'n') { sb.Append('\n'); i++; }
+                else sb.Append(s[i]);   // одиночная «\» (файл правили руками) остаётся как есть
+            }
+            return sb.ToString();
+        }
 
         // Все настройки из реестра.
         static Dictionary<string, string> RegistryValues()

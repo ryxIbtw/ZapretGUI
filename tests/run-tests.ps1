@@ -336,6 +336,67 @@ Check 'страница ошибки — не список IPSet' (-not $LL.Invo
 $DS = $ZT.GetMethod('DigestSha256', $BF)
 Check 'digest из GitHub превращается в SHA256' ($DS.Invoke($null, @('sha256:D684DD566FF286A4C4FC5615E06455058859F01E98142E2853468A9509AC3D70')) -eq 'd684dd566ff286a4c4fc5615e06455058859f01e98142e2853468a9509ac3d70' -and $DS.Invoke($null, @('md5:abc')) -eq $null)
 
+# ---------- проверка через VPN не считается ----------
+"VPN, сторож, обновление"
+$vr = [Activator]::CreateInstance($rl)
+for ($i = 0; $i -lt 60; $i++) {
+    $r = [Activator]::CreateInstance($SR); $r.T = $day.AddHours(10).AddMinutes($i); $r.On = $true; $r.Strategy = 'A'
+    $r.YtMax = 3; $r.DcMax = 3; $r.Dc = 3; $r.Yt = 3; $r.YtMs = 100; $r.DcMs = 80
+    if ($i -ge 20) { $r.Vpn = $true; $r.Yt = 2; $r.YtMs = 5000 }
+    $vr.Add($r)
+}
+Check 'проверки через VPN не портят проценты' ($S.GetMethod('UpPct', $BF).Invoke($null, @($vr, 0, $from, $to)) -eq 100)
+Check 'проверки через VPN — не сбои' ($S.GetMethod('Outages', $BF).Invoke($null, @($vr, 0, $from, $to)) -eq 0)
+$bs = $S.GetMethod('ByStrategy', $BF).Invoke($null, @($vr, $from, $to))
+Check "в сводке по стратегиям они тоже не считаются ($($bs[0].YtPct)%, $($bs[0].AvgMs) мс)" ($bs[0].YtPct -eq 100 -and $bs[0].AvgMs -eq 90)
+$S.GetField('PathOverride', $BF).SetValue($null, (Join-Path $tmp 'stats-vpn.tsv')); $S.GetField('Enabled', $BF).SetValue($null, $true)
+[IO.File]::WriteAllText((Join-Path $tmp 'stats-vpn.tsv'), $day.ToString('yyyy-MM-dd') + " 09:00:00`t1`tA`t3`t3`t3`t3`t100`t80`t1`t`t`r`n")   # запись версии 3.2.2, без отметки о VPN
+$S.GetMethod('Add', $BF).Invoke($null, @($vr[30]))
+$vb = $S.GetMethod('Load', $BF).Invoke($null, @($day))
+Check 'отметка о VPN сохраняется, старые записи читаются' ($vb.Count -eq 2 -and -not $vb[0].Vpn -and $vb[1].Vpn)
+$S.GetField('PathOverride', $BF).SetValue($null, (Join-Path $tmp 'stats-none.tsv')); $S.GetField('Enabled', $BF).SetValue($null, $false)
+
+# ---------- сторож ----------
+$gd = [Activator]::CreateInstance((T 'RestartGuard')); $gd.Expected = $true
+$t0 = [DateTime]::Today; $steps = @()
+foreach ($sec in 0, 2, 12, 24, 36, 48) {   # каждый перезапуск не удаётся; через 2 секунды — ещё рано
+    $st = [string]$gd.Next($t0.AddSeconds($sec)); $steps += $st
+    if ($st -eq 'Restart') { $gd.Expected = $false; $gd.RestartFailed($t0.AddSeconds($sec)) }   # так делает Start()
+}
+Check "сторож: 3 неудачные попытки, потом остановка ($($steps -join ', '))" (($steps -join ',') -eq 'Restart,None,Restart,Restart,GiveUp,None')
+$gd2 = [Activator]::CreateInstance((T 'RestartGuard'))
+Check 'сторож не включает обход, который выключил человек' ([string]$gd2.Next($t0) -eq 'None')
+
+# ---------- обновление zapret: откат ----------
+function New-Tree($dir, $map) { foreach ($k in $map.Keys) { $p = Join-Path $dir $k; New-Item -ItemType Directory -Force (Split-Path $p) | Out-Null; [IO.File]::WriteAllText($p, $map[$k]) } }
+function Read-Tree($dir) { (Get-ChildItem $dir -Recurse -File | Where-Object { $_.FullName -notlike '*\work\*' } | Sort-Object FullName | ForEach-Object { $_.FullName.Substring($dir.Length) + '=' + [IO.File]::ReadAllText($_.FullName) }) -join '|' }
+$ur = Join-Path $tmp 'upd'
+New-Tree $ur @{ 'service.bat' = 'set "LOCAL_VERSION=1.0"'; 'general.bat' = 'old'; 'general (OLD).bat' = 'gone'; 'bin\a.dll' = 'old'; 'bin\z.dll' = 'old'; 'bin\ACTIVE_x.bin' = 'mine'
+    'lists\ipset-all.txt' = 'mine'; 'lists\list-general-user.txt' = 'mine'; 'lists\list-general.txt' = 'old'; 'utils\game_filter.enabled' = 'mine' }
+New-Tree (Join-Path $ur 'work\x') @{ 'service.bat' = 'set "LOCAL_VERSION=2.0"'; 'general.bat' = 'new'; 'bin\a.dll' = 'new'; 'bin\z.dll' = 'new'; 'bin\new.dll' = 'new'; 'bin\ACTIVE_x.bin' = 'release'
+    'lists\ipset-all.txt' = 'release'; 'lists\list-general-user.txt' = 'release'; 'lists\list-general.txt' = 'new'; 'utils\game_filter.enabled' = 'release'; 'utils\other.enabled' = 'release' }
+$pk = [Activator]::CreateInstance($asm.GetType('ZapretGui.Zapret+UpdatePackage')); $pk.Work = Join-Path $ur 'work'; $pk.Src = Join-Path $ur 'work\x'
+$uz = [Activator]::CreateInstance($ZT, @([string]$ur))
+$before = Read-Tree $ur
+$lock = [IO.File]::Open((Join-Path $ur 'bin\z.dll'), 'Open', 'Read', 'Read')   # файл держит другая программа: прочитать можно, заменить нельзя
+$msg = ''; try { $uz.ApplyUpdate($pk) | Out-Null } catch { $msg = $_.Exception.InnerException.Message } finally { $lock.Close() }
+Check 'обновление сорвалось на середине — все файлы вернулись' ($msg -match 'z\.dll' -and (Read-Tree $ur) -eq $before)
+$uz.ApplyUpdate($pk) | Out-Null
+$after = Read-Tree $ur
+Check 'обновление прошло: новые файлы на месте' ($after -like '*\bin\a.dll=new*' -and $after -like '*\bin\new.dll=new*' -and $after -like '*\service.bat=*2.0*' -and $after -like '*\old-strategies\v1.0\general (OLD).bat=gone*')
+Check 'обновление не тронуло списки и настройки' ($after -notlike '*release*' -and ($after -split '=mine').Count -eq 5)
+
+# ---------- без контрольной суммы — не ставить ----------
+function Get-ErrorType($sb) { try { & $sb | Out-Null; '' } catch { $e = $_.Exception; while ($e.InnerException) { $e = $e.InnerException }; $e.GetType().Name } }
+Check 'ZapretGUI без контрольной суммы не ставится' ((Get-ErrorType { (T 'SelfUpdate').GetMethod('DownloadAndInstall', $BF).Invoke($null, @('x', 'https://x.invalid/a.exe', $null, $false)) }) -eq 'NoChecksumException')
+Check 'zapret без контрольной суммы не ставится' ((Get-ErrorType { $ZT.GetMethod('DownloadRelease', $BF).Invoke($null, @('https://x.invalid/a.zip', $null, [string]$tmp, $false)) }) -eq 'NoChecksumException')
+
+# ---------- пути в ZapretGUI.ini ----------
+$esc = (T 'Prefs').GetMethod('Escape', $BF); $une = (T 'Prefs').GetMethod('Unescape', $BF)
+$bad = @('C:\new\zapret', 'C:\zapret', '\\server\n', "строка`nещё \n", 'конец\') | Where-Object { $une.Invoke($null, @($esc.Invoke($null, @([string]$_)))) -cne $_ }
+Check 'пути с «\n» в переносном режиме сохраняются как есть' (@($bad).Count -eq 0)
+Check 'путь, вписанный в ini руками, тоже читается' ($une.Invoke($null, @('C:\zapret')) -ceq 'C:\zapret')
+
 # ---------- описание релиза ----------
 "Разное"
 $J = T 'Json'

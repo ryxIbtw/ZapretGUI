@@ -81,11 +81,11 @@ namespace ZapretGui
                     UpdateUi();
                     if (AskW.Show(this,
                         L.T("Обновить ZapretGUI с v" + cur + " до v" + newGui + "?\n\nПрограмма перезапустится. Обход продолжит работать, настройки сохранятся.",
-                            "Update ZapretGUI from v" + cur + " to v" + newGui + "?\n\nThe app will restart. The bypass keeps running and settings are kept."),
+                            "Update ZapretGUI from v" + cur + " to v" + newGui + "?\n\nThe app will restart. The bypass keeps running and settings are kept.") + (sha == null ? NoChecksumWarning : ""),
                         L.T("Обновление программы", "App update"), MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
                     string exe = WF.Application.ExecutablePath;
                     RunOp(L.T("Скачиваю ZapretGUI v", "Downloading ZapretGUI v") + newGui + "…", false,
-                        () => SelfUpdate.DownloadAndInstall(exe, url, sha),
+                        () => SelfUpdate.DownloadAndInstall(exe, url, sha, sha == null),
                         () =>
                         {
                             Journal.Add(L.T("ZapretGUI обновлён: v", "ZapretGUI updated: v") + cur + " → v" + newGui +
@@ -128,30 +128,46 @@ namespace ZapretGui
                     if (tag == local) { newVersion = null; UpdateUi(); Toast(L.T("Установлена последняя версия ", "Latest version installed: ") + local); return; }
                     newVersion = tag;
                     UpdateUi();
+                    if (silent && sha == null)   // без контрольной суммы — только если человек согласится
+                    {
+                        Journal.Add(L.T("Автообновление zapret отложено: GitHub не дал контрольную сумму", "zapret auto-update postponed: GitHub gave no checksum"));
+                        ShowBanner(L.T("Вышла zapret v", "zapret v") + tag + L.T("", " is out"), L.T("Обновить", "Update"), UpdateZapret, W.Accent, 0);
+                        return;
+                    }
                     if (!silent && AskW.Show(this,
                         L.T("Обновить zapret с v" + local + " до v" + tag + "?\n\nОбход ненадолго выключится. Ваши списки, настройки и fake-файлы сохранятся.\n" +
                             "Стратегии, которых нет в новой версии, будут перенесены в папку old-strategies.",
                             "Update zapret from v" + local + " to v" + tag + "?\n\nThe bypass will stop briefly. Your lists, settings and fake files are kept.\n" +
-                            "Strategies missing from the new version will be moved to the old-strategies folder."),
+                            "Strategies missing from the new version will be moved to the old-strategies folder.") + (sha == null ? NoChecksumWarning : ""),
                         L.T("Обновление", "Update"), MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
                     bool wasActive = Active;
                     string name = selected;
                     bool asSvc = autostart;
-                    expectRunning = false;
+                    bool stopped = false;
                     List<string> moved = null;
                     RunOp(L.T("Обновление…", "Updating…"), true, () =>
                     {
-                        z.StopAll(true);
+                        var pkg = z.PrepareUpdate(url, sha, sha == null);   // скачать и проверить — обход пока работает
                         Exception fail = null;
-                        try { moved = z.UpdateFrom(url, sha); }
+                        try
+                        {
+                            stopped = true;
+                            z.StopAll(true);
+                            moved = z.ApplyUpdate(pkg);
+                        }
                         catch (Exception ex) { fail = ex; }
+                        finally { pkg.Delete(); }
                         if (wasActive)
                         {
-                            // и после неудачного обновления обход включается обратно (zapret в этом случае не изменился)
+                            // и после неудачного обновления обход включается обратно (прежние файлы zapret возвращены)
                             if (!File.Exists(Path.Combine(z.Root, name + ".bat"))) name = "general";
-                            int pid = z.Start(name, asSvc);
-                            Prefs.Set("RunPid", pid.ToString());
-                            Prefs.Set("RunStrategy", name);
+                            try
+                            {
+                                int pid = z.Start(name, asSvc);
+                                Prefs.Set("RunPid", pid.ToString());
+                                Prefs.Set("RunStrategy", name);
+                            }
+                            catch { if (fail == null) throw; }   // важнее показать, почему не обновилось
                         }
                         if (fail != null) throw fail;
                     }, () =>
@@ -165,16 +181,34 @@ namespace ZapretGui
                                 L.T("Обновление zapret", "zapret update"), MessageBoxButton.OK, MessageBoxImage.Information);
                         }
                         newVersion = null;
-                        strategies = z.Strategies();
-                        if (!strategies.Contains(selected)) selected = strategies.Contains("general") ? "general" : (strategies.Count > 0 ? strategies[0] : "");
+                        RereadStrategies();
                         expectRunning = wasActive;
                         Journal.Add(L.T("zapret обновлён: v", "zapret updated: v") + local + " → v" + z.LocalVersion);
                         Toast(L.T("zapret обновлён до v", "zapret updated to v") + z.LocalVersion);
                         CheckNetSoon();
                         CheckStrategyChanges();
+                    }, ex =>
+                    {
+                        if (stopped) { RereadStrategies(); expectRunning = wasActive; }
+                        return false;   // показать ошибку
                     });
                 });
             });
+        }
+
+        void RereadStrategies()
+        {
+            strategies = z.Strategies();
+            if (!strategies.Contains(selected)) selected = strategies.Contains("general") ? "general" : (strategies.Count > 0 ? strategies[0] : "");
+        }
+
+        static string NoChecksumWarning
+        {
+            get
+            {
+                return L.T("\n\nВнимание: на GitHub нет контрольной суммы этого файла, поэтому проверить, что он скачался без подмены, не получится.",
+                           "\n\nWarning: GitHub has no checksum for this file, so there is no way to check that the download was not tampered with.");
+            }
         }
 
         void Toast(string msg, bool error = false)

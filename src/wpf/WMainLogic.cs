@@ -29,8 +29,8 @@ namespace ZapretGui
         string activeStrategy;
         string newVersion, newGui;
         bool guiAutostart;
-        bool expectRunning;
-        readonly List<DateTime> restarts = new List<DateTime>();
+        readonly RestartGuard guard = new RestartGuard();
+        bool expectRunning { get { return guard.Expected; } set { guard.Expected = value; } }
         float netYt = -1, netDc = -1; bool netChecking; DateTime lastNet = DateTime.MinValue;
         long[] lastNetMs;
         string lastNetSig;
@@ -173,7 +173,8 @@ namespace ZapretGui
 
         // ================= Действия =================
 
-        void RunOp(string text, bool spinner, Action work, Action done)
+        // fail — что сделать при ошибке; вернёт true — сообщение об ошибке показывать не нужно.
+        void RunOp(string text, bool spinner, Action work, Action done, Func<Exception, bool> fail = null)
         {
             if (busy) return;
             busy = true; busyText = text;
@@ -187,7 +188,8 @@ namespace ZapretGui
                 {
                     busy = false;
                     if (!spinner) hint.Text = "";
-                    if (err != null)
+                    if (err != null) Journal.Add(L.T("Ошибка (", "Error (") + text.TrimEnd('…', '.') + "): " + err.Message);
+                    if (err != null && (fail == null || !fail(err)))
                     {
                         // длинное объяснение (например, почему winws не запустился) — окном, а не строкой внизу
                         if (!IsVisible)
@@ -198,9 +200,8 @@ namespace ZapretGui
                             AskW.Show(this, err.Message, text.TrimEnd('…', '.'), MessageBoxButton.OK, MessageBoxImage.Warning);
                         }
                         else Toast(err.Message, true);
-                        Journal.Add(L.T("Ошибка (", "Error (") + text.TrimEnd('…', '.') + "): " + err.Message);
                     }
-                    else if (done != null) done();
+                    else if (err == null && done != null) done();
                     RefreshState();
                 });
             });
@@ -213,7 +214,7 @@ namespace ZapretGui
             if (Active) Stop(); else Start();
         }
 
-        void Start()
+        void Start(Func<Exception, bool> fail = null)
         {
             if (selected == "") { Toast(L.T("Не найдено ни одной стратегии (.bat)", "No strategies (.bat) found"), true); return; }
             string name = selected;
@@ -230,7 +231,7 @@ namespace ZapretGui
                 Journal.Add(L.T("Обход включён: ", "Bypass on: ") + name + (asSvc ? L.T(" (служба)", " (service)") : ""));
                 justStarted = true;   // через несколько секунд проверить, открываются ли сайты
                 CheckNetSoon(6000);
-            });
+            }, fail);
         }
 
         void Stop()
@@ -241,7 +242,7 @@ namespace ZapretGui
 
         void RestartIfActive() { if (Active) Start(); }
 
-        void SelectStrategy(string name)
+        void SelectStrategy(string name, Func<Exception, bool> fail = null)
         {
             if (busy || name == selected) return;
             Journal.Add(L.T("Стратегия сменена: ", "Strategy changed: ") + selected + " → " + name);
@@ -249,7 +250,7 @@ namespace ZapretGui
             selected = name;
             Prefs.Set("Strategy", name);
             if (picker != null) picker.SetValue(name);
-            RestartIfActive();
+            if (Active) Start(fail);
             SyncFlyout();
         }
 
@@ -298,20 +299,19 @@ namespace ZapretGui
                 Balloon(L.T("Обход остановился", "Bypass stopped"), L.T("winws завершился", "winws has exited"), WF.ToolTipIcon.Warning);
                 return;
             }
-            restarts.RemoveAll(t => (DateTime.Now - t).TotalMinutes > 5);
-            if (restarts.Count >= 3)
+            var step = guard.Next(DateTime.Now);
+            if (step == WatchStep.None) return;
+            if (step == WatchStep.GiveUp)
             {
-                expectRunning = false;
                 Journal.Add(L.T("winws снова завершился — 3 перезапуска за 5 минут не помогли, сторож остановился",
                                 "winws exited again — 3 restarts in 5 minutes didn't help, watchdog gave up"));
                 Balloon(L.T("Обход остановился", "Bypass stopped"),
                     L.T("Перезапуск не помог. Попробуйте другую стратегию или диагностику.", "Restarting didn't help. Try another strategy or run diagnostics."), WF.ToolTipIcon.Error);
                 return;
             }
-            restarts.Add(DateTime.Now);
-            Journal.Add(L.T("winws завершился — сторож перезапускает (", "winws exited — watchdog restarting (") + restarts.Count + "/3)");
+            Journal.Add(L.T("winws завершился — сторож перезапускает (", "winws exited — watchdog restarting (") + guard.Count + "/" + RestartGuard.MaxTries + ")");
             Balloon(L.T("Обход остановился", "Bypass stopped"), L.T("Перезапускаю…", "Restarting…"), WF.ToolTipIcon.Warning);
-            Start();
+            Start(ex => { guard.RestartFailed(DateTime.Now); return true; });   // не запустился — сторож попробует ещё
         }
 
         void Balloon(string title, string text, WF.ToolTipIcon icon)
@@ -339,13 +339,15 @@ namespace ZapretGui
             ThreadPool.QueueUserWorkItem(delegate
             {
                 string fails;
+                string fake = Diag.FakeIp();   // VPN с подменой адресов — проверка пойдёт через него
                 long[] ms = NetCheck.RunChecked(5000, out fails);   // одиночный тайм-аут перепроверяется
                 int yt = 0, dc = 0;
                 for (int i = 0; i < ms.Length; i++) if (ms[i] >= 0) { if (i < NetCheck.YouTube.Length) yt++; else dc++; }
                 // ничего не открылось — проверить обычный сайт: может, пропал весь интернет, а не обход
                 bool net = yt + dc > 0 || NetCheck.Probe("http://www.msftconnecttest.com/connecttest.txt", 4000) || NetCheck.Probe("https://ya.ru", 4000);
                 ProbeServices();   // свои плашки сервисов
-                string fake = Diag.FakeIp();   // VPN с подменой адресов — проверки шли через него
+                fake = fake ?? Diag.FakeIp();   // VPN могли включить посреди проверки
+                bool vpn = fake != null;
                 Post(() =>
                 {
                     SyncVpnBanner(fake);
@@ -355,9 +357,9 @@ namespace ZapretGui
                         Yt = yt, YtMax = NetCheck.YouTube.Length, Dc = dc, DcMax = NetCheck.Discord.Length,
                         YtMs = AvgMs(ms, 0, NetCheck.YouTube.Length), DcMs = AvgMs(ms, NetCheck.YouTube.Length, NetCheck.Discord.Length),
                         Extra = ServicesExtra(),   // свои сервисы — тоже в статистику
-                        Fails = fails,
+                        Fails = fails, Vpn = vpn,
                     });
-                    CheckServiceAlerts(net);
+                    CheckServiceAlerts(net && !vpn);
                     netChecking = false;
                     netUp = net;
                     RefreshToday();
@@ -367,15 +369,16 @@ namespace ZapretGui
                     netDc = dc / (float)NetCheck.Discord.Length;
                     bool ok = netYt >= 0.99f && netDc >= 0.99f;
                     string sig = "YouTube " + yt + "/" + NetCheck.YouTube.Length + ", Discord " + dc + "/" + NetCheck.Discord.Length;
-                    if (sig != lastNetSig)
+                    if (vpn) lastNetSig = null;   // через VPN — в журнал не пишем: это не про обход
+                    else if (sig != lastNetSig)
                     {
                         Journal.Add(L.T("Доступность: ", "Availability: ") + sig + (running ? "" : L.T(" (обход выключен)", " (bypass off)")));
                         lastNetSig = sig;
                     }
-                    if (running && wasOk && !ok && net)
+                    if (running && wasOk && !ok && net && !vpn)
                         Toast(L.T("YouTube или Discord перестал открываться — попробуйте «Подобрать стратегию»",
                                   "YouTube or Discord stopped working — try “Find a strategy”"), true);
-                    OnNetResult(ok, net);   // уведомления, автовосстановление, проверка после включения
+                    OnNetResult(ok, net, vpn);   // уведомления, автовосстановление, проверка после включения
                     UpdateUi();
                 });
             });

@@ -20,6 +20,11 @@ namespace ZapretGui
         public string Extra = "";  // свои сервисы: «Twitch=120,Example=-1» (мс или -1)
         public string Fails = "";  // какие адреса не ответили: «i.ytimg.com~» — со второй попытки ответил, «discord.com!» — нет
 
+        public bool Vpn;           // проверка шла через VPN с подменой адресов: она ничего не говорит об обходе
+
+        // Запись годится, чтобы судить об обходе: он включён, интернет есть, проверка шла напрямую.
+        public bool Judged { get { return On && Net && !Vpn; } }
+
         // Время ответа своего сервиса в этой записи: мс, -1 — не открылся, null — его тогда не проверяли.
         public long? ServiceMs(string name)
         {
@@ -33,7 +38,7 @@ namespace ZapretGui
         }
     }
 
-    // Отрезок на полосе. Kind: 0 — нет данных, 1 — обход выключен, 2 — нет интернета, 3 — работает, 4 — частично, 5 — не работает.
+    // Отрезок на полосе. Kind: -1 — проверка шла через VPN (не считается), 0 — нет данных, 1 — обход выключен, 2 — нет интернета, 3 — работает, 4 — частично, 5 — не работает.
     class StatSeg
     {
         public DateTime From, To;
@@ -94,7 +99,7 @@ namespace ZapretGui
             double span = Math.Max(1, (to - from).TotalSeconds);
             foreach (var r in recs)
             {
-                if (r.T < from || r.T >= to || !r.On || !r.Net) continue;
+                if (r.T < from || r.T >= to || !r.Judged) continue;
                 int b = (int)((r.T - from).TotalSeconds / span * buckets);
                 if (b < 0 || b >= buckets) continue;
                 if (r.YtMs >= 0) { sum[b] += r.YtMs; n[b]++; }
@@ -154,7 +159,7 @@ namespace ZapretGui
             for (int i = 0; i < recs.Count; i++)
             {
                 var r = recs[i];
-                if (!r.On || !r.Net || string.IsNullOrEmpty(r.Strategy)) continue;
+                if (!r.Judged || string.IsNullOrEmpty(r.Strategy)) continue;
                 DateTime a, b;
                 Span(recs, i, from, to, out a, out b);
                 if (b <= a) continue;
@@ -181,12 +186,12 @@ namespace ZapretGui
         public static void ExportCsv(List<StatRec> recs, string path)
         {
             var sb = new StringBuilder();
-            sb.Append("time;bypass_on;strategy;youtube_ok;youtube_total;discord_ok;discord_total;youtube_ms;discord_ms;internet;own_services;failed_hosts\r\n");
+            sb.Append("time;bypass_on;strategy;youtube_ok;youtube_total;discord_ok;discord_total;youtube_ms;discord_ms;internet;own_services;failed_hosts;via_vpn\r\n");
             foreach (var r in recs)
                 sb.Append(r.T.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)).Append(';').Append(r.On ? 1 : 0).Append(';')
                   .Append((r.Strategy ?? "").Replace(";", ",")).Append(';').Append(r.Yt).Append(';').Append(r.YtMax).Append(';')
                   .Append(r.Dc).Append(';').Append(r.DcMax).Append(';').Append(r.YtMs).Append(';').Append(r.DcMs).Append(';').Append(r.Net ? 1 : 0)
-                  .Append(';').Append((r.Extra ?? "").Replace(";", " ")).Append(';').Append(r.Fails ?? "").Append("\r\n");
+                  .Append(';').Append((r.Extra ?? "").Replace(";", " ")).Append(';').Append(r.Fails ?? "").Append(';').Append(r.Vpn ? 1 : 0).Append("\r\n");
             File.WriteAllText(path, sb.ToString(), new UTF8Encoding(true));
         }
         public const int MaxGapSec = 150;     // проверка раз в минуту; дольше — значит, программа не работала
@@ -206,7 +211,7 @@ namespace ZapretGui
             string line = string.Join("\t", new[] {
                 r.T.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture), r.On ? "1" : "0", (r.Strategy ?? "").Replace("\t", " "),
                 r.Yt.ToString(), r.YtMax.ToString(), r.Dc.ToString(), r.DcMax.ToString(), r.YtMs.ToString(), r.DcMs.ToString(), r.Net ? "1" : "0",
-                (r.Extra ?? "").Replace("\t", " "), (r.Fails ?? "").Replace("\t", " ") });
+                (r.Extra ?? "").Replace("\t", " "), (r.Fails ?? "").Replace("\t", " "), r.Vpn ? "1" : "0" });
             lock (sync)
             {
                 try
@@ -246,6 +251,7 @@ namespace ZapretGui
             int.TryParse(p[7], out r.YtMs); int.TryParse(p[8], out r.DcMs);
             if (p.Length > 10) r.Extra = p[10];
             if (p.Length > 11) r.Fails = p[11];
+            if (p.Length > 12) r.Vpn = p[12] == "1";   // до 3.2.3 не записывалось
             return r;
         }
 
@@ -314,6 +320,7 @@ namespace ZapretGui
         public static int KindOf(StatRec r, int service)
         {
             if (!r.On) return 1;
+            if (r.Vpn) return -1;
             if (!r.Net) return 2;
             if (service == 3) return Math.Max(KindOf(r, 0), KindOf(r, 1));
             int ok = service == 0 ? r.Yt : r.Dc, max = service == 0 ? r.YtMax : r.DcMax;
@@ -360,7 +367,7 @@ namespace ZapretGui
             double all = 0, ok = 0;
             for (int i = 0; i < recs.Count; i++)
             {
-                if (!recs[i].On || !recs[i].Net) continue;
+                if (!recs[i].Judged) continue;
                 long? ms = recs[i].ServiceMs(name);
                 if (ms == null) continue;
                 DateTime a, b;
@@ -434,7 +441,7 @@ namespace ZapretGui
                 StatStrategy st;
                 if (!map.TryGetValue(r.Strategy, out st)) { st = new StatStrategy { Name = r.Strategy }; map[r.Strategy] = st; }
                 st.OnSec += s;
-                if (!r.Net) continue;
+                if (!r.Judged) continue;
                 if (r.YtMax > 0) { st.YtSec += s; if (r.Yt >= r.YtMax) st.YtOkSec += s; }
                 if (r.DcMax > 0) { st.DcSec += s; if (r.Dc >= r.DcMax) st.DcOkSec += s; }
                 if (r.YtMs >= 0) { st.MsSum += r.YtMs; st.MsN++; }
