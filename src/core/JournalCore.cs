@@ -7,6 +7,23 @@ using System.Text;
 
 namespace ZapretGui
 {
+    // Значение, которое то и дело скачет: новым считается, только если продержалось две проверки подряд.
+    class SteadyValue
+    {
+        string known, pending;
+
+        // true — значение сменилось всерьёз (самое первое — сразу).
+        public bool Changed(string v)
+        {
+            if (v == known) { pending = null; return false; }
+            if (known != null && v != pending) { pending = v; return false; }
+            known = v; pending = null;
+            return true;
+        }
+
+        public void Reset() { known = pending = null; }
+    }
+
     static class Journal
     {
         public const int Keep = 500;
@@ -41,6 +58,22 @@ namespace ZapretGui
             }
             var h = Added;
             if (h != null) try { h(line); } catch { }
+        }
+
+        // Программа падает из-за непредвиденной ошибки — успеть записать причину (сама ошибка не скрывается).
+        public static void WatchCrashes()
+        {
+            AppDomain.CurrentDomain.UnhandledException += (s, e) => Add(CrashText(e.ExceptionObject as Exception));
+        }
+
+        // Одной строкой: что случилось и где (начало стека).
+        public static string CrashText(Exception ex)
+        {
+            string head = L.T("Программа упала: ", "The app crashed: ");
+            if (ex == null) return head + "?";
+            while (ex.InnerException != null) ex = ex.InnerException;
+            var stack = (ex.StackTrace ?? "").Split('\n').Select(l => l.Trim()).Where(l => l != "").Take(6);
+            return head + ex.GetType().Name + ": " + ex.Message + " | " + string.Join(" | ", stack);
         }
 
         public static List<string> Read()

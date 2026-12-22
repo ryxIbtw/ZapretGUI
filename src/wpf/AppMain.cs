@@ -15,8 +15,8 @@ using WF = System.Windows.Forms;
 [assembly: AssemblyCompany("ryxIbtw")]
 [assembly: AssemblyCopyright("© ryxIbtw")]
 [assembly: AssemblyDescription("Интерфейс для zapret-discord-youtube by Flowseal. GUI by ryxIbtw")]
-[assembly: AssemblyVersion("3.2.3.0")]
-[assembly: AssemblyFileVersion("3.2.3.0")]
+[assembly: AssemblyVersion("3.2.4.0")]
+[assembly: AssemblyFileVersion("3.2.4.0")]
 
 namespace ZapretGui
 {
@@ -61,6 +61,7 @@ namespace ZapretGui
                     else PostMessage((IntPtr)0xFFFF, scheduledPick ? MainWindow.WM_PICKNOW : MainWindow.WM_SHOWME, IntPtr.Zero, IntPtr.Zero);
                     return 0;
                 }
+                if (snap == null) Journal.WatchCrashes();
                 // приложение и тема — до поиска папки, чтобы окна первого запуска были в стиле программы
                 var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
                 W.Install(app);

@@ -128,24 +128,31 @@ namespace ZapretGui
         // Сменить стратегию без человека: если новая не запустилась — вернуть ту, что работала до неё, чтобы не остаться без обхода.
         void SwitchAuto(string name)
         {
-            string back = selected, prev = Prefs.Get("PrevStrategy", "");
-            SelectStrategy(name, ex =>
+            SelectStrategy(name, GoBack(L.T("Автовосстановление: ", "Auto-recovery: "), name, selected, Prefs.Get("PrevStrategy", "")));
+        }
+
+        // Что делать, если стратегия name, выбранная без человека, не запустилась: вернуть и включить back.
+        Func<Exception, bool> GoBack(string who, string name, string back, string prev)
+        {
+            return ex =>
             {
-                Journal.Add(L.T("Автовосстановление: ", "Auto-recovery: ") + name + L.T(" не запустилась, возвращаю ", " did not start, going back to ") + back);
+                Journal.Add(who + name + L.T(" не запустилась, возвращаю ", " did not start, going back to ") + back);
                 selected = back;
                 Prefs.Set("Strategy", back); Prefs.Set("PrevStrategy", prev);
                 if (picker != null) picker.SetValue(back);
                 SyncFlyout();
-                Start(ex2 =>
-                {
-                    // не запустилась и прежняя — дальше пробует сторож, а если он выключен, сказать человеку
-                    autoTried.Clear();
-                    if (WatchdogOn) guard.RestartFailed(DateTime.Now);
-                    else Balloon(L.T("Обход выключен", "Bypass is off"), L.T("Автовосстановление не смогло его запустить. Откройте программу.", "Auto-recovery could not start it. Open the app."), WF.ToolTipIcon.Error);
-                    return true;
-                });
+                Start(StillOff);
                 return true;
-            });
+            };
+        }
+
+        // Не запустилась и прежняя стратегия — дальше пробует сторож, а если он выключен, сказать человеку.
+        bool StillOff(Exception ex)
+        {
+            autoTried.Clear();
+            if (WatchdogOn) guard.RestartFailed(DateTime.Now);
+            else Balloon(L.T("Обход выключен", "Bypass is off"), L.T("Программа не смогла его запустить. Откройте её.", "The app could not start it. Open the app."), WF.ToolTipIcon.Error);
+            return true;
         }
 
         // ---------- тихая диагностика при запуске ----------

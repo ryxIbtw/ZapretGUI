@@ -92,23 +92,17 @@ namespace ZapretGui
 
         // ---------- профили ----------
 
-        public class Profile { public string Name, Strategy, Game, Ipset; }
-
         static List<Profile> Profiles
         {
-            get
-            {
-                var res = new List<Profile>();
-                foreach (string part in Prefs.Get("Profiles", "").Split(new[] { ';' }, StringSplitOptions.RemoveEmptyEntries))
-                {
-                    var p = part.Split('|');
-                    if (p.Length == 4) res.Add(new Profile { Name = p[0], Strategy = p[1], Game = p[2], Ipset = p[3] });
-                }
-                return res;
-            }
-            set { Prefs.Set("Profiles", string.Join(";", value.Select(p => Clean(p.Name) + "|" + Clean(p.Strategy) + "|" + p.Game + "|" + p.Ipset))); }
+            get { return Profile.Load(Prefs.Get("Profiles", ""), Prefs.Get("ProfilesWs", "")); }
+            set { Prefs.Set("Profiles", Profile.SaveMain(value)); Prefs.Set("ProfilesWs", Profile.SaveWs(value)); }
         }
-        static string Clean(string s) { return (s ?? "").Replace("|", " ").Replace(";", " "); }
+
+        // Режим YouTube WS в профиле не тот, что сейчас (и такой режим в этой версии zapret есть).
+        bool WsDiffers(Profile p)
+        {
+            return p.Ws != "" && z.HasYoutubeWs && z.YoutubeWsMode != p.Ws && z.YoutubeWsModes().Any(m => m.Name == p.Ws);
+        }
 
         void ShowProfilesMenu(FrameworkElement anchor)
         {
@@ -142,9 +136,9 @@ namespace ZapretGui
         {
             string name = InputW.Show(this, L.T("Новый профиль", "New profile"), L.T("Название, например «Игры»", "Name, e.g. “Games”"), "");
             if (string.IsNullOrWhiteSpace(name)) return;
-            name = Clean(name.Trim());
+            name = Profile.Clean(name.Trim());
             var list = Profiles.Where(p => p.Name != name).ToList();
-            list.Add(new Profile { Name = name, Strategy = selected, Game = z.GameMode, Ipset = z.IpsetMode() });
+            list.Add(new Profile { Name = name, Strategy = selected, Game = z.GameMode, Ipset = z.IpsetMode(), Ws = z.HasYoutubeWs ? z.YoutubeWsMode : "" });
             Profiles = list;
             Prefs.Set("Profile", name);
             Journal.Add(L.T("Сохранён профиль «", "Profile saved: “") + name + L.T("»", "”"));
@@ -158,10 +152,11 @@ namespace ZapretGui
             {
                 if (z.GameMode != p.Game) { z.GameMode = p.Game; z.SaveGame(); }
                 if (z.IpsetMode() != p.Ipset) z.SetIpset(p.Ipset);
+                if (WsDiffers(p)) z.YoutubeWsMode = p.Ws;
             }
             catch (Exception ex) { Toast(ex.Message, true); }
             Prefs.Set("Profile", p.Name);
-            Journal.Add(L.T("Профиль «", "Profile “") + p.Name + L.T("»: ", "”: ") + p.Strategy + L.T(", игровой фильтр ", ", game filter ") + GameLabel(p.Game) + ", IPSet " + IpsetLabel(p.Ipset));
+            Journal.Add(L.T("Профиль «", "Profile “") + p.Name + L.T("»: ", "”: ") + p.Strategy + L.T(", игровой фильтр ", ", game filter ") + GameLabel(p.Game) + ", IPSet " + IpsetLabel(p.Ipset) + (p.Ws != "" ? ", YouTube WS " + p.Ws : ""));
             if (strategies.Contains(p.Strategy) && p.Strategy != selected) { selected = p.Strategy; Prefs.Set("Strategy", p.Strategy); }
             UpdateUi();
             RestartIfActive();

@@ -33,7 +33,7 @@ namespace ZapretGui
         bool expectRunning { get { return guard.Expected; } set { guard.Expected = value; } }
         float netYt = -1, netDc = -1; bool netChecking; DateTime lastNet = DateTime.MinValue;
         long[] lastNetMs;
-        string lastNetSig;
+        readonly SteadyValue netSig = new SteadyValue();
 
         bool Active { get { return running || svc; } }
 
@@ -214,7 +214,7 @@ namespace ZapretGui
             if (Active) Stop(); else Start();
         }
 
-        void Start(Func<Exception, bool> fail = null)
+        void Start(Func<Exception, bool> fail = null, Action ok = null)
         {
             if (selected == "") { Toast(L.T("Не найдено ни одной стратегии (.bat)", "No strategies (.bat) found"), true); return; }
             string name = selected;
@@ -231,6 +231,7 @@ namespace ZapretGui
                 Journal.Add(L.T("Обход включён: ", "Bypass on: ") + name + (asSvc ? L.T(" (служба)", " (service)") : ""));
                 justStarted = true;   // через несколько секунд проверить, открываются ли сайты
                 CheckNetSoon(6000);
+                if (ok != null) ok();
             }, fail);
         }
 
@@ -369,11 +370,10 @@ namespace ZapretGui
                     netDc = dc / (float)NetCheck.Discord.Length;
                     bool ok = netYt >= 0.99f && netDc >= 0.99f;
                     string sig = "YouTube " + yt + "/" + NetCheck.YouTube.Length + ", Discord " + dc + "/" + NetCheck.Discord.Length;
-                    if (vpn) lastNetSig = null;   // через VPN — в журнал не пишем: это не про обход
-                    else if (sig != lastNetSig)
+                    if (vpn) netSig.Reset();   // через VPN — в журнал не пишем: это не про обход
+                    else if (netSig.Changed(sig))   // одиночные скачки 3/3 → 2/3 → 3/3 не пишем: они вытесняли из журнала важное
                     {
                         Journal.Add(L.T("Доступность: ", "Availability: ") + sig + (running ? "" : L.T(" (обход выключен)", " (bypass off)")));
-                        lastNetSig = sig;
                     }
                     if (running && wasOk && !ok && net && !vpn)
                         Toast(L.T("YouTube или Discord перестал открываться — попробуйте «Подобрать стратегию»",

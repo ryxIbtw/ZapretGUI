@@ -312,7 +312,7 @@ namespace ZapretGui
                     string name;
                     if (!NetProfiles.TryGetValue(key, out name)) return;
                     var p = Profiles.FirstOrDefault(x => x.Name == name);
-                    if (p == null || (p.Strategy == selected && p.Game == z.GameMode && p.Ipset == z.IpsetMode())) return;   // уже так и настроено
+                    if (p == null || (p.Strategy == selected && p.Game == z.GameMode && p.Ipset == z.IpsetMode() && !WsDiffers(p))) return;   // уже так и настроено
                     Journal.Add(L.T("Сеть ", "Network ") + label + L.T(" — включаю профиль «", " — applying profile “") + name + L.T("»", "”"));
                     ApplyProfile(p);
                 });
@@ -347,8 +347,8 @@ namespace ZapretGui
             if (d.ShowDialog(this) != true) return;
             try
             {
-                var sb = new StringBuilder("# ZapretGUI profiles: name|strategy|game filter|ipset\r\n");
-                foreach (var p in Profiles) sb.Append(Clean(p.Name)).Append('|').Append(Clean(p.Strategy)).Append('|').Append(p.Game).Append('|').Append(p.Ipset).Append("\r\n");
+                var sb = new StringBuilder("# ZapretGUI profiles: name|strategy|game filter|ipset|youtube ws\r\n");
+                foreach (var p in Profiles) sb.Append(p.ToLine()).Append("\r\n");
                 File.WriteAllText(d.FileName, sb.ToString(), new UTF8Encoding(false));
                 Toast(L.T("Профили сохранены в файл", "Profiles saved to a file"));
             }
@@ -365,11 +365,10 @@ namespace ZapretGui
                 int n = 0;
                 foreach (string line in File.ReadAllLines(d.FileName, Encoding.UTF8))
                 {
-                    var p = line.Split('|');
-                    if (line.StartsWith("#") || p.Length != 4 || p[0].Trim() == "" || p[0].Length > 60) continue;
-                    if (Array.IndexOf(new[] { "disabled", "all", "tcp", "udp" }, p[2]) < 0 || Array.IndexOf(new[] { "any", "none", "loaded" }, p[3]) < 0) continue;
-                    list.RemoveAll(x => x.Name == p[0].Trim());
-                    list.Add(new Profile { Name = p[0].Trim(), Strategy = p[1].Trim(), Game = p[2], Ipset = p[3] });
+                    var p = Profile.FromLine(line);
+                    if (p == null) continue;
+                    list.RemoveAll(x => x.Name == p.Name);
+                    list.Add(p);
                     n++;
                 }
                 Profiles = list;

@@ -18,7 +18,7 @@ namespace ZapretGui
         // Какие настройки программы переносятся (путь к zapret, запущенный процесс и т.п. — нет).
         static readonly string[] PrefKeys = { "Strategy", "Theme", "Accent", "Lang", "CloseToTray", "Watchdog", "Scale",
             // с 2.5: всё, что настраивается в программе (заметки к стратегиям — отдельно, ключи «Note:…»)
-            "Tiles", "Simple", "Actions", "Favorites", "Profiles", "Profile", "NetProfiles", "Services", "AutoApps", "AutoFix", "NotifyBroken", "GameQuiet",
+            "Tiles", "Simple", "Actions", "Favorites", "Profiles", "ProfilesWs", "Profile", "NetProfiles", "Services", "AutoApps", "AutoFix", "NotifyBroken", "GameQuiet",
             "IpsetAuto", "GuiAutoUpdate", "ZapretAutoUpdate", "Hotkey", "HotkeyKeys", "StatsKeep", "AccentCustom", "NoAnim", "ScheduleDay", "ScheduleTime", "WeeklySummary" };
         static readonly string[] OnOffKeys = { "CloseToTray", "Watchdog", "Simple", "AutoFix", "NotifyBroken", "GameQuiet", "IpsetAuto", "GuiAutoUpdate", "ZapretAutoUpdate", "Hotkey", "NoAnim", "WeeklySummary" };
 

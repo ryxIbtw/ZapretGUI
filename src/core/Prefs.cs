@@ -67,8 +67,11 @@ namespace ZapretGui
             catch { return def; }
         }
 
+        static bool wiped;   // «Удалить всё»: настройки стёрты, программа закрывается — не записывать их снова (например, положение окна)
+
         public static void Set(string name, string value)
         {
+            if (wiped) return;
             if (Portable)
                 lock (sync)
                 {
@@ -160,6 +163,7 @@ namespace ZapretGui
         {
             lock (sync)
             {
+                wiped = true;
                 try { Registry.CurrentUser.DeleteSubKeyTree(Key, false); } catch { }
                 try { if (File.Exists(IniPath)) File.Move(IniPath, IniPath + ".deleted"); } catch { }
                 ini = null;

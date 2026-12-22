@@ -140,13 +140,15 @@ namespace ZapretGui
             if (better && wasActive)
             {
                 selected = best.Name; Prefs.Set("Strategy", best.Name);
-                Start();
-                Journal.Add(L.T("Подбор по расписанию: переключено на ", "Scheduled test: switched to ") + best.Name + L.T(" (лучше, чем ", " (better than ") + prev + ")");
-                Balloon(L.T("Стратегия обновлена", "Strategy updated"), L.T("По расписанию найдена лучше: ", "A better one was found: ") + best.Name, WF.ToolTipIcon.Info);
+                Start(GoBack(L.T("Подбор по расписанию: ", "Scheduled test: "), best.Name, prev, Prefs.Get("PrevStrategy", "")), () =>
+                {
+                    Journal.Add(L.T("Подбор по расписанию: переключено на ", "Scheduled test: switched to ") + best.Name + L.T(" (лучше, чем ", " (better than ") + prev + ")");
+                    Balloon(L.T("Стратегия обновлена", "Strategy updated"), L.T("По расписанию найдена лучше: ", "A better one was found: ") + best.Name, WF.ToolTipIcon.Info);
+                });
             }
             else
             {
-                RestoreAfterPick(wasActive, prev);
+                RestoreAfterPick(wasActive, prev, StillOff);
                 Journal.Add(L.T("Подбор по расписанию: текущая стратегия осталась (", "Scheduled test: kept the current strategy (") + prev + ")");
             }
         }

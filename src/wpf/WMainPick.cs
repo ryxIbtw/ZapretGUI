@@ -333,11 +333,11 @@ namespace ZapretGui
             Start();
         }
 
-        void RestoreAfterPick(bool wasActive, string prev)
+        void RestoreAfterPick(bool wasActive, string prev, Func<Exception, bool> fail = null)
         {
             if (!wasActive) return;
             selected = prev;
-            Start();
+            Start(fail);
         }
     }
 }

@@ -397,6 +397,26 @@ $bad = @('C:\new\zapret', 'C:\zapret', '\\server\n', "строка`nещё \n", 
 Check 'пути с «\n» в переносном режиме сохраняются как есть' (@($bad).Count -eq 0)
 Check 'путь, вписанный в ini руками, тоже читается' ($une.Invoke($null, @('C:\zapret')) -ceq 'C:\zapret')
 
+# ---------- журнал, профили, «Удалить всё» ----------
+$sv = [Activator]::CreateInstance((T 'SteadyValue'))
+$log = @('3/3', '2/3', '3/3', '2/3', '3/3', '0/3', '0/3', '0/3', '3/3', '3/3') | Where-Object { $sv.Changed([string]$_) }
+Check "в журнал идут только устойчивые изменения ($($log -join ', '))" (($log -join ',') -eq '3/3,0/3,3/3')
+$ce = $null; try { [int]::Parse('x') } catch { $ce = $_.Exception }
+$ct = (T 'Journal').GetMethod('CrashText', $BF).Invoke($null, @([Exception]$ce))
+Check 'причина падения: ошибка и место' ($ct -match 'FormatException' -and $ct -match 'Parse')
+$PF = T 'Profile'
+$pl = $PF.GetMethod('Load', $BF).Invoke($null, @('Игры|general|udp|loaded;Старый|general (ALT)|disabled|any', 'Игры|ws-fake'))
+Check 'профиль помнит режим YouTube WS, у старого профиля он пуст' ($pl.Count -eq 2 -and $pl[0].Ws -eq 'ws-fake' -and $pl[1].Ws -eq '')
+Check 'профили читаются и прошлой версией (четыре поля)' ($PF.GetMethod('SaveMain', $BF).Invoke($null, @(, $pl)) -eq 'Игры|general|udp|loaded;Старый|general (ALT)|disabled|any' -and $PF.GetMethod('SaveWs', $BF).Invoke($null, @(, $pl)) -eq 'Игры|ws-fake')
+$fl = $PF.GetMethod('FromLine', $BF)
+Check 'файл профилей: новый и старый вид, мусор — мимо' ($fl.Invoke($null, @([string]$pl[0].ToLine())).Ws -eq 'ws-fake' -and $fl.Invoke($null, @('A|general|all|none')).Ws -eq '' -and $fl.Invoke($null, @('A|general|bad|none')) -eq $null)
+if ((Split-Path $iniPath) -eq (Split-Path $Exe) -and -not (Test-Path $iniPath)) {   # только в переносном режиме — реестр не трогается
+    $PR2 = T 'Prefs'; [IO.File]::WriteAllText($iniPath, "Lang=ru`r`n"); $PR2.GetField('ini', $BF).SetValue($null, $null)
+    $PR2.GetField('wiped', $BF).SetValue($null, $true); $PR2.GetMethod('Set', $BF).Invoke($null, @('WinLeft', '5'))
+    $PR2.GetField('wiped', $BF).SetValue($null, $false)
+    Check 'после «Удалить всё» настройки не записываются снова' ([IO.File]::ReadAllText($iniPath) -notmatch 'WinLeft')
+    Remove-Item $iniPath -Force; $PR2.GetField('ini', $BF).SetValue($null, $null)
+}
 # ---------- описание релиза ----------
 "Разное"
 $J = T 'Json'
