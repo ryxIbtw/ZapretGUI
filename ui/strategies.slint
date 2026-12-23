@@ -1,0 +1,114 @@
+import { Theme, Label, Card, L } from "theme.slint";
+import { Press, Pill, TextField, TextArea, Modal, Menu, Choice } from "widgets.slint";
+import { Home } from "home.slint";
+
+export struct StrategyItem { name: string, favorite: bool, current: bool, month: string, month-tone: int, last: string, note: string }
+
+export global Strategies {
+    in property <[StrategyItem]> items;
+    callback opened();
+    callback favorite(int);
+    callback note(int, string);
+    callback select(int);
+    callback last-pick();
+    // «Ещё»: 0 своя стратегия, 1 сайты для проверки, 2 сравнить с другой, 3 вернуть прошлую
+    in property <[Choice]> more;
+    callback do-more(int);
+}
+
+// Окно «Своя стратегия».
+export global Own {
+    in property <bool> open;
+    in property <string> name;
+    in property <string> body;
+    in property <string> error;
+    callback save(string, string, bool);
+    callback close();
+}
+
+component Cols inherits HorizontalLayout {
+    padding-left: 12px; padding-right: 12px; spacing: 8px;
+}
+
+export component StrategiesPage inherits Rectangle {
+    property <int> editing: -1;
+    VerticalLayout {
+        padding: 28px; padding-bottom: 0; spacing: 10px;
+        HorizontalLayout {
+            spacing: 8px; height: 36px;
+            Label { text: L.t("Стратегии", "Strategies"); font-size: 23px; font-weight: 600; horizontal-stretch: 1; }
+            Pill { text: L.t("Прошлый подбор", "Last test"); quiet: true; enabled: !Home.busy; clicked => { Strategies.last-pick(); } }
+            more := Pill { text: L.t("Ещё", "More"); quiet: true; clicked => { menu.show(); } menu := Menu { x: more.width - self.width; y: 36px; width: 290px; choices: Strategies.more; picked(i) => { Strategies.do-more(i); } } }
+            if Home.progress < 0 : Pill { text: L.t("Подобрать", "Find"); enabled: !Home.busy; clicked => { Home.pick(); } }
+            if Home.progress >= 0 : Pill { text: L.t("Остановить · ", "Stop · ") + round(Home.progress * 100) + "%"; clicked => { Home.stop-pick(); } }
+        }
+        Label {
+            text: L.t("Двойной щелчок по строке выбирает стратегию. Если отметить звёздочкой хотя бы две, стрелки на главной листают только их.", "Double-click a row to choose a strategy. If you star at least two, the arrows on Home go through only those.");
+            font-size: 13px; color: Theme.muted; wrap: word-wrap;
+        }
+        Cols {
+            height: 18px;
+            Label { width: 24px; }
+            for h[i] in [L.t("Стратегия", "Strategy"), L.t("За 30 дней", "Last 30 days"), L.t("Прошлый подбор", "Last test")] : Label { text: h; font-size: 12px; color: Theme.dim; width: i == 0 ? 200px : i == 1 ? 116px : 146px; }
+            Label { text: L.t("Заметка", "Note"); font-size: 12px; color: Theme.dim; horizontal-stretch: 1; }
+        }
+        Flickable {
+            vertical-stretch: 1;
+            content-height: list.preferred-height;
+            list := VerticalLayout {
+                spacing: 6px; padding-bottom: 20px; alignment: start;
+                for s[i] in Strategies.items : Rectangle {
+                    height: 44px; border-radius: 8px; animate background { duration: Theme.quick; }
+                    background: row.has-hover ? Theme.hover : Theme.surface;
+                    row := TouchArea { double-clicked => { Strategies.select(i); } }
+                    Cols {
+                        star := TouchArea {
+                            width: 24px;
+                            mouse-cursor: pointer;
+                            clicked => { Strategies.favorite(i); }
+                            Label { text: s.favorite ? "★" : "☆"; font-size: 17px; color: s.favorite ? Theme.accent : star.has-hover ? Theme.text : Theme.dim; }
+                        }
+                        Label { width: 200px; text: s.name; color: s.current ? Theme.accent : Theme.text; font-weight: s.current ? 600 : 400; }
+                        Label { width: 116px; text: s.month; font-size: 13px; color: Home.tone(s.month-tone); }
+                        Label { width: 146px; text: s.last; font-size: 13px; color: Theme.muted; }
+                        Rectangle {
+                            horizontal-stretch: 1; min-width: 40px; preferred-width: 1px;
+                            if root.editing != i : note := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.editing = i; }
+                                Label { width: parent.width; text: s.note == "" ? L.t("добавить…", "add…") : s.note; font-size: 13px; color: note.has-hover ? Theme.text : s.note == "" ? Theme.dim : Theme.muted; }
+                            }
+                            if root.editing == i : field := TextField {
+                                height: 34px;
+                                placeholder: L.t("например, лучшая вечером", "e.g. best in the evening");
+                                init => { self.text = s.note; self.focus(); }
+                                accepted => { Strategies.note(i, self.text); root.editing = -1; }
+                                escaped => { self.text = s.note; root.editing = -1; }
+                                left => { Strategies.note(i, self.text); if root.editing == i { root.editing = -1; } }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component OwnBox inherits Modal {
+    has-input: true; wide: 760px; tall: 640px;
+    cancel => { Own.close(); }
+    VerticalLayout {
+        padding: 20px; spacing: 10px;
+        Label { text: L.t("Своя стратегия", "Own strategy"); font-size: 18px; font-weight: 600; height: 26px; }
+        Label { text: L.t("Копия стратегии, которую можно менять. При обновлении zapret она останется.", "A copy of a strategy that you can change. It stays when zapret is updated."); font-size: 13px; color: Theme.muted; wrap: word-wrap; }
+        name := TextField { placeholder: L.t("название", "name"); init => { self.text = Own.name; self.focus(); } escaped => { Own.close(); } }
+        body := TextArea { vertical-stretch: 1; min-height: 100px; size: 12px; init => { self.text = Own.body; } escaped => { Own.close(); } }
+        if Own.error != "" : Label { text: Own.error; font-size: 13px; color: Theme.danger; wrap: word-wrap; }
+        HorizontalLayout {
+            spacing: 8px; alignment: end;
+            Pill { text: L.t("Отмена", "Cancel"); quiet: true; clicked => { Own.close(); } }
+            Pill { text: L.t("Сохранить", "Save"); quiet: true; clicked => { Own.save(name.text, body.text, false); } }
+            Pill { text: L.t("Сохранить и включить", "Save and turn on"); enabled: !Home.busy; clicked => { Own.save(name.text, body.text, true); } }
+        }
+    }
+}

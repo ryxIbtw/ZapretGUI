@@ -1,0 +1,99 @@
+// Страница «О программе»: версия, ссылки, частые вопросы и письмо о проблеме.
+import { Theme, Label, Card, L } from "theme.slint";
+import { Press, Pill, Link, Modal, TextArea } from "widgets.slint";
+import { AboutSlint } from "std-widgets.slint";
+
+export struct Faq { q: string, a: string }
+
+export global About {
+    in property <string> version;
+    in property <string> sha;
+    in property <[Faq]> faq;
+    in property <string> details;
+    in-out property <bool> reporting;
+    callback opened();
+    // 0 программа, 1 zapret, 2 лицензия, 3 обсуждения, 4 папка zapret, 5 service.bat
+    callback open(int);
+    callback copy-sha();
+    callback report();
+    callback send(string);
+}
+
+component Question inherits Press {
+    in property <Faq> item;
+    property <bool> shown;
+    height: col.preferred-height;
+    clicked => { shown = !shown; }
+    col := VerticalLayout {
+        padding: 12px; padding-left: 16px; padding-right: 16px; spacing: 6px;
+        Label { text: item.q; wrap: word-wrap; }
+        if shown : Label { text: item.a; font-size: 13px; color: Theme.muted; wrap: word-wrap; }
+    }
+}
+
+export component AboutPage inherits Rectangle {
+    Flickable {
+        content-height: box.preferred-height;
+        box := VerticalLayout {
+            x: 0; width: min(root.width, 1120px);
+            padding: 28px; spacing: 10px; alignment: start;
+            Label { text: L.t("О программе", "About"); font-size: 23px; font-weight: 600; height: 34px; }
+            Card {
+                VerticalLayout {
+                    padding: 18px; spacing: 8px;
+                    Label { text: "Zapret GUI"; font-size: 18px; font-weight: 600; }
+                    Label { text: About.version; color: Theme.muted; }
+                    Label { text: L.t("Неофициальный интерфейс. Сам zapret-discord-youtube принадлежит его авторам.", "Unofficial GUI. zapret-discord-youtube itself belongs to its authors."); font-size: 13px; color: Theme.muted; wrap: word-wrap; }
+                    HorizontalLayout {
+                        alignment: start; spacing: 18px;
+                        Link { text: L.t("ZapretGUI на GitHub", "ZapretGUI on GitHub"); clicked => { About.open(0); } }
+                        Link { text: L.t("zapret от Flowseal", "zapret by Flowseal"); clicked => { About.open(1); } }
+                        Link { text: L.t("Лицензия MIT", "MIT license"); clicked => { About.open(2); } }
+                    }
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px; alignment: start;
+                Pill { text: L.t("Сообщить о проблеме", "Report a problem"); clicked => { About.report(); } }
+                Pill { text: L.t("Обсуждения", "Discussions"); quiet: true; clicked => { About.open(3); } }
+                Pill { text: L.t("Папка zapret", "zapret folder"); quiet: true; clicked => { About.open(4); } }
+                Pill { text: "service.bat"; quiet: true; clicked => { About.open(5); } }
+            }
+            Label { text: L.t("Частые вопросы", "Common questions"); font-size: 13px; color: Theme.muted; height: 24px; }
+            for f in About.faq : Question { item: f; }
+            Label { text: L.t("Подлинность", "Authenticity"); font-size: 13px; color: Theme.muted; height: 24px; }
+            Card {
+                VerticalLayout {
+                    padding: 14px; padding-left: 16px; spacing: 6px;
+                    HorizontalLayout {
+                        spacing: 12px;
+                        Label { text: "SHA256: " + About.sha; font-size: 13px; color: Theme.muted; horizontal-stretch: 1; }
+                        Link { text: L.t("Скопировать", "Copy"); clicked => { About.copy-sha(); } }
+                    }
+                    Label { text: L.t("Проверить сборку: gh attestation verify ZapretGUI.exe -R ryxIbtw/ZapretGUI", "Verify the build: gh attestation verify ZapretGUI.exe -R ryxIbtw/ZapretGUI"); font-size: 13px; color: Theme.muted; }
+                }
+            }
+            HorizontalLayout { alignment: start; Rectangle { width: 170px; height: 84px; AboutSlint { } TouchArea { mouse-cursor: pointer; clicked => { About.open(6); } } } }
+        }
+    }
+}
+
+export component ReportBox inherits Modal {
+    has-input: true; wide: 580px; tall: 600px;
+    cancel => { About.reporting = false; }
+    VerticalLayout {
+        padding: 20px; spacing: 10px;
+        Label { text: L.t("Сообщить о проблеме", "Report a problem"); font-size: 18px; font-weight: 600; height: 26px; }
+        Label { text: L.t("Откроется страница новой записи на GitHub с этим текстом. Отправляете вы сами, там же можно всё поправить.", "A new issue page opens on GitHub with this text. You submit it yourself and can edit everything there."); font-size: 13px; color: Theme.muted; wrap: word-wrap; }
+        Label { text: L.t("Что случилось?", "What happened?"); height: 18px; }
+        what := TextArea { height: 90px; init => { self.focus(); } escaped => { About.reporting = false; } }
+        Label { text: L.t("Что будет приложено", "What will be attached"); height: 18px; }
+        TextArea { vertical-stretch: 1; min-height: 60px; read-only: true; text: About.details; size: 11px; escaped => { About.reporting = false; } }
+        Label { text: L.t("Паролей и личных файлов здесь нет, имя пользователя скрыто.", "No passwords or personal files here, the user name is hidden."); font-size: 13px; color: Theme.muted; }
+        HorizontalLayout {
+            spacing: 8px; alignment: end;
+            Pill { text: L.t("Отмена", "Cancel"); quiet: true; clicked => { About.reporting = false; } }
+            Pill { text: L.t("Открыть GitHub", "Open GitHub"); clicked => { About.send(what.text); About.reporting = false; } }
+        }
+    }
+}

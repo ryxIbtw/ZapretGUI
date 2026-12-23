@@ -1,0 +1,310 @@
+// Страница «Статистика»: полосы по времени, графики и таблицы.
+import { Theme, Label, Card, L } from "theme.slint";
+import { Link } from "widgets.slint";
+
+export struct Bar { x: float, w: float, kind: int, name: string }
+export struct Axis { x: float, text: string }
+export struct Tile { name: string, value: string, tone: int }
+export struct HourBar { part: float, tone: int }
+export struct LineName { name: string, ink: color }
+export struct Outage { service: string, down: bool, time: string, long: string, strategy: string }
+export struct StrategyRow { name: string, time: string, yt: string, yt-tone: int, dc: string, dc-tone: int, ping: string }
+
+export global Stats {
+    in-out property <int> period: 1;
+    in property <string> all-label;   // пусто — третьей вкладки нет
+    in property <int> keep: 30;
+    in property <int> days;           // сколько дней на полосах; 0 — одни сутки
+    in property <[[Bar]]> strips;
+    in property <[Axis]> axis;
+    in property <[Tile]> tiles;
+    in property <string> week;
+    in property <int> week-tone;
+    in property <string> own;
+    in property <string> empty;
+    in property <bool> has-data;
+    in property <string> ping-note;
+    in property <string> ping-half;
+    in property <[HourBar]> hours;
+    in property <[float]> heat;       // 7 × 24: -1 нет данных, 0 без перебоев, до 1 — всё хуже
+    in property <[LineName]> lines;
+    in property <[Outage]> outages;
+    in property <[StrategyRow]> strategies;
+    in property <string> more;
+    in-out property <int> rev;        // растёт с каждым заполнением: линии рисуются заново
+    in-out property <string> tip;
+    in-out property <length> tip-x;
+    in-out property <length> tip-y;
+    callback reload();
+    callback open-file();
+    callback export();
+    callback clear();
+    callback keep-for(int);
+    callback describe(int, float, float) -> string;
+    // линия графика: -1 — пинг, дальше — стратегии
+    pure callback line(int, float, float, int) -> string;
+    public pure function tone(k: int) -> color {
+        k == 3 ? Theme.good : k == 4 ? Theme.warn : k == 5 ? Theme.danger : k == 0 ? Theme.bg : Theme.knob
+    }
+    // «всё хорошо» — приглушённый зелёный
+    out property <color> calm: Theme.good.with-alpha(0.28);
+}
+
+component PeriodButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> active;
+    callback clicked <=> touch.clicked;
+    width: 96px; height: 36px;
+    border-radius: 8px;
+    background: active ? Theme.knob : touch.has-hover ? Theme.hover : Theme.hover.with-alpha(0);
+    animate background { duration: Theme.quick; }
+    touch := TouchArea { }
+    Label { text: root.text; color: root.active ? Theme.text : Theme.muted; }
+}
+
+// Показывает подсказку под мышью.
+component Hover inherits TouchArea {
+    in property <int> chart;
+    pointer-event(e) => {
+        if e.kind == PointerEventKind.move {
+            Stats.tip = Stats.describe(chart, self.mouse-x / self.width, self.mouse-y / self.height);
+            Stats.tip-x = self.absolute-position.x + self.mouse-x;
+            Stats.tip-y = self.absolute-position.y + self.mouse-y;
+        }
+    }
+    changed has-hover => { if !self.has-hover { Stats.tip = ""; } }
+}
+
+component Section inherits Card {
+    in property <string> title;
+    in property <string> note;
+    in property <color> note-color: Theme.dim;
+    VerticalLayout {
+        padding: 14px; padding-top: 10px; spacing: 8px;
+        HorizontalLayout {
+            height: 20px; spacing: 10px;
+            Label { text: root.title; font-weight: 600; horizontal-stretch: 1; }
+            Label { text: root.note; font-size: 13px; color: root.note-color; }
+        }
+        @children
+    }
+}
+
+component Small inherits Label { font-size: 12px; color: Theme.dim; }
+
+component Curve inherits Path {
+    in property <int> index;
+    viewbox-width: self.width / 1px; viewbox-height: self.height / 1px;
+    commands: Stats.line(index, self.width / 1px, self.height / 1px, Stats.rev);
+    fill: transparent;
+}
+
+export component StatsPage inherits Rectangle {
+    property <bool> narrow: box.width < 620px;
+    Flickable {
+        content-height: box.preferred-height;
+        box := VerticalLayout {
+            width: root.width;
+            padding: 28px;
+            spacing: 12px;
+            alignment: start;
+            HorizontalLayout {
+                height: 36px; spacing: 4px;
+                Label { text: L.t("Статистика", "Statistics"); font-size: 23px; font-weight: 600; horizontal-stretch: 1; }
+                for name[i] in [L.t("Сегодня", "Today"), L.t("Неделя", "Week"), Stats.all-label] : PeriodButton {
+                    visible: name != "";
+                    text: name;
+                    active: Stats.period == i;
+                    clicked => { Stats.period = i; Stats.reload(); }
+                }
+            }
+            Label {
+                text: L.t("Проверка раз в минуту, пока программа запущена (в окне или в трее). Наведите мышь на полосу, чтобы увидеть подробности.", "Checked every minute while the app is running (window or tray). Hover a bar for details.");
+                font-size: 13px; color: Theme.muted; wrap: word-wrap;
+            }
+            Card {
+                height: 112px;
+                for strip[row] in Stats.strips : Rectangle {
+                    x: 14px; y: 12px + row * 26px;
+                    width: parent.width - 28px; height: 20px;
+                    Label { x: 0; text: ["YouTube", "Discord", L.t("Стратегия", "Strategy")][row]; width: 80px; color: row == 2 ? Theme.muted : Theme.text; }
+                    track := Rectangle {
+                        x: 84px; width: parent.width - 84px;
+                        background: Theme.bg;
+                        border-radius: 4px;
+                        clip: true;
+                        for b in strip : Rectangle {
+                            x: b.x * track.width; width: max(1px, b.w * track.width);
+                            background: row == 2 && b.kind == 3 ? Theme.accent.with-alpha(0.35) : Stats.tone(b.kind);
+                            if b.name != "" : Label { x: 5px; width: parent.width - 8px; text: b.name; font-size: 12px; }
+                        }
+                        for d in max(0, Stats.days - 1) : Rectangle { x: (d + 1) * track.width / Stats.days; width: 1px; background: Theme.surface; }
+                        Hover { chart: row; }
+                    }
+                }
+                for a in Stats.axis : Small {
+                    x: 98px + a.x * (parent.width - 112px) - (a.x == 0 ? 0px : a.x == 1 ? 44px : 22px); y: 89px; width: 44px; height: 16px;
+                    horizontal-alignment: a.x == 0 ? left : a.x == 1 ? right : center;
+                    text: a.text; overflow: clip; font-size: 12px;
+                }
+            }
+            Rectangle {
+                property <[{ text: string, ink: color }]> all: [
+                    { text: L.t("работает", "working"), ink: Theme.good },
+                    { text: L.t("частично", "partly"), ink: Theme.warn },
+                    { text: L.t("не открывается", "unreachable"), ink: Theme.danger },
+                    { text: L.t("обход выключен, нет сети", "bypass off, no internet"), ink: Theme.knob },
+                    { text: L.t("нет данных", "no data"), ink: Theme.bg },
+                ];
+                height: 18px; clip: true;
+                HorizontalLayout {
+                    x: 2px; width: self.preferred-width; spacing: 16px;
+                    for k in all : HorizontalLayout {
+                        spacing: 6px;
+                        VerticalLayout { alignment: center; Rectangle { width: 10px; height: 10px; border-radius: 3px; background: k.ink; border-width: k.ink == Theme.bg ? 1px : 0px; border-color: Theme.line; } }
+                        Label { text: k.text; font-size: 13px; color: Theme.muted; }
+                    }
+                }
+            }
+            Rectangle {
+                property <int> columns: root.narrow ? 2 : 4;
+                property <length> cell: (self.width - (columns - 1) * 12px) / columns;
+                height: root.narrow ? 160px : 74px;
+                for t[i] in Stats.tiles : Card {
+                    x: mod(i, columns) * (cell + 12px); y: floor(i / columns) * 86px; width: cell; height: 74px;
+                    VerticalLayout {
+                        padding: 11px; padding-left: 14px;
+                        Label { text: t.name; font-size: 13px; color: Theme.muted; }
+                        Label { text: t.value; font-size: 21px; font-weight: 600; color: t.tone == 0 ? Theme.text : t.tone == 1 ? Theme.muted : Stats.tone(t.tone); }
+                    }
+                }
+            }
+            if Stats.week != "" : Label { text: Stats.week; font-size: 13px; color: Stats.week-tone == 1 ? Theme.muted : Stats.tone(Stats.week-tone); wrap: word-wrap; }
+            if Stats.own != "" : Label { text: Stats.own; font-size: 13px; color: Theme.muted; wrap: word-wrap; }
+            if Stats.empty != "" : Label { text: Stats.empty; font-size: 13px; color: Theme.muted; wrap: word-wrap; }
+
+            if Stats.has-data : Section {
+                title: L.t("Пинг", "Ping"); note: Stats.ping-note; note-color: Theme.muted;
+                Rectangle {
+                    height: 64px;
+                    property <length> w: self.width - 50px;
+                    for y in [0.5, 1] : Rectangle { x: 0; y: y * parent.height - 1px; width: w; height: 1px; background: Theme.line; }
+                    Curve { x: 0; y: 0; width: w; height: parent.height; index: -1; stroke: Theme.accent; stroke-width: 1.6px; }
+                    Small { x: parent.width - 46px; width: 46px; horizontal-alignment: right; text: Stats.ping-half; }
+                }
+            }
+            if Stats.has-data : Section {
+                title: L.t("Перебои по часам суток", "Problems by hour of day"); note: L.t("наведите на столбик", "hover a bar");
+                hours := Rectangle {
+                    height: 64px;
+                    for b[i] in Stats.hours : Rectangle {
+                        x: i * hours.width / 24 + 1.5px; y: 0; width: hours.width / 24 - 3px; height: 48px;
+                        border-radius: 3px; background: Theme.bg; clip: true;
+                        if b.tone > 0 : Rectangle {
+                            height: max(3px, b.part * parent.height); y: parent.height - self.height;
+                            border-radius: 3px; background: b.tone == 3 ? Stats.calm : Stats.tone(b.tone);
+                        }
+                    }
+                    for h in 8 : Small { x: h * hours.width / 8 + 1px; y: 50px; height: 14px; text: h * 3 < 10 ? "0" + h * 3 : h * 3; }
+                    Hover { chart: 3; }
+                }
+            }
+            if Stats.has-data : Section {
+                title: L.t("Когда обычно ломается: день недели × час", "When it usually breaks: weekday × hour"); note: L.t("наведите на клетку", "hover a cell");
+                heat := Rectangle {
+                    height: 121px;
+                    property <length> cell: (self.width - 28px) / 24;
+                    for k[i] in Stats.heat : Rectangle {
+                        x: 28px + mod(i, 24) * cell + 1px; y: floor(i / 24) * 15px + 1px;
+                        width: cell - 2px; height: 13px; border-radius: 2.5px;
+                        background: k < 0 ? Theme.bg : k == 0 ? Stats.calm : Theme.danger.mix(Theme.warn, k);
+                    }
+                    for d[i] in [L.t("Пн", "Mon"), L.t("Вт", "Tue"), L.t("Ср", "Wed"), L.t("Чт", "Thu"), L.t("Пт", "Fri"), L.t("Сб", "Sat"), L.t("Вс", "Sun")] : Small { x: 0; y: i * 15px; height: 15px; text: d; }
+                    for h in 8 : Small { x: 29px + h * 3 * cell; y: 107px; height: 14px; text: h * 3 < 10 ? "0" + h * 3 : h * 3; }
+                    Hover { x: 28px; y: 0; width: parent.width - 28px; height: 105px; chart: 4; }
+                }
+            }
+            if Stats.lines.length > 0 : Section {
+                title: L.t("Сравнение стратегий по дням", "Strategies compared by day"); note: L.t("% времени без перебоев", "% of time without problems");
+                Rectangle {
+                    height: 106px;
+                    property <length> w: self.width - 40px;
+                    for pct[i] in ["100%", "50%"] : Rectangle {
+                        Rectangle { x: 0; y: 2px + i * 51px; width: w; height: 1px; background: Theme.line; }
+                        Small { x: parent.width - 34px; y: i * 51px - 5px; width: 34px; height: 14px; horizontal-alignment: right; text: pct; }
+                    }
+                    for l[i] in Stats.lines : Curve { x: 3px; y: 0; width: w - 6px; height: parent.height; index: i; stroke: l.ink; stroke-width: 2px; }
+                }
+                Rectangle {
+                    height: 16px; clip: true;
+                    HorizontalLayout {
+                        x: 0; width: self.preferred-width; spacing: 14px;
+                        for l in Stats.lines : HorizontalLayout {
+                            spacing: 5px;
+                            VerticalLayout { alignment: center; Rectangle { width: 10px; height: 3px; background: l.ink; } }
+                            Label { text: l.name; font-size: 12px; color: Theme.muted; }
+                        }
+                    }
+                }
+            }
+            if Stats.has-data : Section {
+                title: L.t("Последние сбои", "Recent outages");
+                VerticalLayout {
+                    if Stats.outages.length == 0 : Label { height: 22px; text: L.t("Сбоев не было", "No outages"); font-size: 13px; color: Theme.good; }
+                    for o in Stats.outages : HorizontalLayout {
+                        height: 22px;
+                        Label { width: 74px; text: o.service; font-size: 13px; color: o.down ? Theme.danger : Theme.warn; }
+                        Label { width: 142px; text: o.time; font-size: 13px; }
+                        Label { width: 90px; text: o.long; font-size: 13px; color: Theme.muted; }
+                        Label { text: o.strategy; font-size: 13px; color: Theme.muted; horizontal-stretch: 1; }
+                    }
+                }
+            }
+            if Stats.strategies.length > 0 : Section {
+                title: L.t("По стратегиям", "By strategy");
+                VerticalLayout {
+                    HorizontalLayout {
+                        height: 20px;
+                        Small { text: L.t("Стратегия", "Strategy"); horizontal-stretch: 1; }
+                        for h in [L.t("Время", "Time"), "YouTube", "Discord", L.t("Пинг", "Ping")] : Small { width: 84px; text: h; horizontal-alignment: right; }
+                    }
+                    for s in Stats.strategies : Rectangle {
+                        height: 30px;
+                        Rectangle { y: 0; height: 1px; background: Theme.line; }
+                        HorizontalLayout {
+                            Label { text: s.name; horizontal-stretch: 1; }
+                            Label { width: 84px; text: s.time; horizontal-alignment: right; color: Theme.muted; }
+                            Label { width: 84px; text: s.yt; horizontal-alignment: right; color: s.yt-tone == 1 ? Theme.muted : Stats.tone(s.yt-tone); }
+                            Label { width: 84px; text: s.dc; horizontal-alignment: right; color: s.dc-tone == 1 ? Theme.muted : Stats.tone(s.dc-tone); }
+                            Label { width: 84px; text: s.ping; horizontal-alignment: right; color: Theme.muted; }
+                        }
+                    }
+                    if Stats.more != "" : Label { height: 24px; text: Stats.more; font-size: 13px; color: Theme.dim; }
+                }
+            }
+            HorizontalLayout {
+                height: 24px; spacing: 14px;
+                Link { text: L.t("Открыть файл", "Open file"); clicked => { Stats.open-file(); } }
+                Link { text: L.t("Экспорт в CSV", "Export to CSV"); enabled: Stats.has-data; clicked => { Stats.export(); } }
+                Link { text: L.t("Очистить", "Clear"); clicked => { Stats.clear(); } }
+                Rectangle { horizontal-stretch: 1; }
+                HorizontalLayout {
+                    spacing: 8px; horizontal-stretch: 0;
+                    Label { horizontal-stretch: 0; min-width: self.preferred-width; text: L.t("Хранить дней:", "Keep, days:"); font-size: 13px; color: Theme.dim; }
+                    for d in [7, 30, 90] : Rectangle {
+                        width: 20px;
+                        if d == Stats.keep : Label { text: d; font-size: 13px; font-weight: 700; color: Theme.text; }
+                        if d != Stats.keep : Link { text: d; clicked => { Stats.keep-for(d); } }
+                    }
+                }
+            }
+        }
+    }
+    if Stats.tip != "" : Rectangle {
+        x: max(8px, min(root.width - self.width - 8px, Stats.tip-x - root.absolute-position.x + 12px));
+        y: max(4px, min(root.height - self.height - 4px, Stats.tip-y - root.absolute-position.y + 16px));
+        width: words.preferred-width + 20px; height: words.preferred-height + 12px;
+        background: Theme.knob; border-radius: 8px; border-width: 1px; border-color: Theme.line;
+        words := Label { text: Stats.tip; font-size: 13px; overflow: clip; }
+    }
+}

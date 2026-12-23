@@ -1,0 +1,149 @@
+// Страница «Настройки»: строки приходят из программы (src/core/control/settings.rs).
+import { Theme, Label, L } from "theme.slint";
+import { Press, Pill, TextField, Modal, Switch, Menu, Choice, Tab } from "widgets.slint";
+import { Icon } from "theme.slint";
+import { Home } from "home.slint";
+
+// kind: 0 переключатель, 1 выбор, 2 кнопка
+export struct SettingRow { name: string, hint: string, help: string, kind: int, on: bool, value: string, choices: [Choice] }
+
+export global Config {
+    in property <[string]> tabs;
+    in-out property <int> tab;
+    in property <[SettingRow]> rows;
+    callback opened();
+    callback press(int);
+    callback choose(int, int);
+}
+
+export global Question {
+    in property <bool> open;
+    in property <string> title;
+    in property <string> hint;
+    in property <[string]> labels;
+    in property <[string]> values;
+    in property <string> error;
+    in property <bool> color;
+    in property <bool> hotkey;
+    in property <[color]> samples;
+    callback accept(string, string);
+    callback sample(int);
+    callback key();
+    callback off();
+    callback cancel();
+}
+
+component SettingCard inherits Press {
+    in property <SettingRow> data;
+    in property <int> index;
+    height: 66px;
+    clicked => { if data.kind == 1 { menu.show(); } else { Config.press(index); } }
+    HorizontalLayout {
+        padding-left: 16px; padding-right: 14px; spacing: 12px;
+        VerticalLayout {
+            horizontal-stretch: 1; padding-top: 11px; padding-bottom: 11px;
+            HorizontalLayout {
+                spacing: 6px; alignment: start;
+                Label { text: data.name; }
+                if data.help != "" : why := Rectangle {
+                    width: 18px;
+                    Rectangle {
+                        width: 16px; height: 16px; border-radius: 8px; background: q.has-hover ? Theme.knob.brighter(0.15) : Theme.knob;
+                        Label { text: "?"; font-size: 12px; color: Theme.muted; }
+                    }
+                    q := TouchArea { mouse-cursor: pointer; clicked => { note.show(); } }
+                    note := PopupWindow {
+                        y: 24px; width: 340px; height: words.preferred-height + 24px;
+                        Rectangle {
+                            background: Theme.surface; border-radius: 12px; border-width: 1px; border-color: Theme.line;
+                            words := Text { x: 14px; y: 12px; width: 312px; text: data.help; wrap: word-wrap; font-size: 13px; color: Theme.text; }
+                        }
+                    }
+                }
+            }
+            Label { text: data.hint; font-size: 13px; color: Theme.muted; }
+        }
+        if data.kind == 0 : VerticalLayout { alignment: center; Switch { on: data.on; } }
+        if data.kind != 0 : Label { text: data.value; color: Theme.muted; horizontal-alignment: right; max-width: 260px; }
+        if data.kind != 0 : VerticalLayout { alignment: center; Icon { width: 14px; height: 14px; commands: data.kind == 1 ? "M6 9l6 6 6-6" : "M9 18l6-6-6-6"; } }
+    }
+    menu := Menu { x: root.width - self.width; y: root.height + 4px; width: min(280px, root.width); choices: data.choices; picked(n) => { Config.choose(index, n); } }
+}
+
+export component SettingsPage inherits Rectangle {
+    VerticalLayout {
+        padding: Home.simple ? 16px : 28px; padding-top: Home.simple ? 4px : 28px; padding-bottom: 0; spacing: 12px;
+        if !Home.simple : Label { text: L.t("Настройки", "Settings"); font-size: 23px; font-weight: 600; height: 34px; }
+        HorizontalLayout {
+            alignment: start; spacing: 6px;
+            for t[i] in Config.tabs : Tab { text: t; on: Config.tab == i; clicked => { Config.tab = i; Config.opened(); } }
+        }
+        Flickable {
+            vertical-stretch: 1;
+            content-height: list.preferred-height;
+            list := VerticalLayout {
+                x: 0; width: min(parent.width, 1064px);
+                spacing: 10px; padding-bottom: 20px; alignment: start;
+                for r[i] in Config.rows : SettingCard { data: r; index: i; }
+            }
+        }
+    }
+}
+
+export component QuestionBox inherits Modal {
+    property <string> first;
+    property <string> second;
+    function done() { Question.accept(root.first, root.second); }
+    has-input: true; wide: 440px; tall: box.preferred-height;
+    init => { root.first = Question.values[0]; root.second = Question.values.length > 1 ? Question.values[1] : ""; }
+    cancel => { Question.cancel(); }
+    accept-it => { root.done(); }
+    box := VerticalLayout {
+        padding: 20px; spacing: 12px;
+        Label { text: Question.title; font-size: 18px; font-weight: 600; height: 26px; }
+        Label { text: Question.hint; font-size: 13px; color: Theme.muted; wrap: word-wrap; }
+        if Question.hotkey : Rectangle {
+            height: 48px; border-radius: 10px; background: Theme.bg; border-width: 1px; border-color: Theme.accent;
+            catch := FocusScope {
+                init => { self.focus(); }
+                key-pressed(e) => {
+                    if e.text == Key.Escape { Question.cancel(); return accept; }
+                    if e.text == Key.Return { root.done(); return accept; }
+                    Question.key(); accept
+                }
+            }
+            Label { text: Question.values[0]; font-size: 17px; font-weight: 600; horizontal-alignment: center; }
+        }
+        if Question.color : Rectangle {
+            height: 104px;
+            for c[i] in Question.samples : Rectangle {
+                x: mod(i, 8) * 36px; y: floor(i / 8) * 36px; width: 28px; height: 28px; border-radius: 8px; background: c;
+                border-width: t.has-hover ? 2px : 0px; border-color: Theme.text;
+                t := TouchArea { mouse-cursor: pointer; clicked => { Question.sample(i); } }
+            }
+        }
+        if !Question.hotkey : HorizontalLayout {
+            spacing: 8px;
+            if Question.labels[0] != "" : Label { text: Question.labels[0]; width: 36px; }
+            TextField {
+                horizontal-stretch: 1; init => { self.text = root.first; self.focus(); }
+                edited(t) => { root.first = t; } accepted => { root.done(); } escaped => { Question.cancel(); }
+            }
+        }
+        if Question.values.length > 1 : HorizontalLayout {
+            spacing: 8px;
+            Label { text: Question.labels[1]; width: 36px; }
+            TextField {
+                horizontal-stretch: 1; init => { self.text = root.second; }
+                edited(t) => { root.second = t; } accepted => { root.done(); } escaped => { Question.cancel(); }
+            }
+        }
+        if Question.error != "" : Label { text: Question.error; font-size: 13px; color: Theme.danger; wrap: word-wrap; }
+        HorizontalLayout {
+            spacing: 8px; alignment: end;
+            if Question.hotkey : Pill { text: L.t("Выключить", "Turn off"); quiet: true; clicked => { Question.off(); } }
+            Pill { text: L.t("Отмена", "Cancel"); quiet: true; clicked => { Question.cancel(); } }
+            Pill { text: Question.hotkey ? L.t("Включить", "Enable") : L.t("Сохранить", "Save"); clicked => { root.done(); } }
+        }
+    }
+}

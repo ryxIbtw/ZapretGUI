@@ -1,5 +1,5 @@
 # Сборка
-*.exe
-*.sha256
-src/app.ico
+/target
+/*.exe
+/*.sha256
 *.pdb

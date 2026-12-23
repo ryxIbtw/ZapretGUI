@@ -1,0 +1,162 @@
+// Страница «Сайты и списки» и окно со списком (домены, сервисы, программы, профили).
+import { Theme, Label, Card, Icon, L } from "theme.slint";
+import { Press, IconButton, Pill, Link, TextField, Modal } from "widgets.slint";
+import { Home } from "home.slint";
+
+export global Lists {
+    in property <string> result;
+    in property <int> result-tone;
+    in property <bool> busy;
+    in property <bool> can-add;
+    in property <bool> fetching;
+    in property <string> ipset;
+    callback check(string);
+    callback add-checked();
+    // 0 домены, 1 исключения, 2 IP-исключения, 3 сайты для подбора
+    callback open(int);
+    callback paste();
+    callback fetch();
+    callback opened();
+}
+
+export struct EditItem { index: int, text: string, sub: string, on: bool }
+
+export global Edit {
+    in property <bool> open;
+    in property <string> title;
+    in property <string> hint;
+    in property <string> placeholder;
+    in property <[EditItem]> items;
+    in property <string> summary;
+    in property <string> note;
+    in property <int> note-tone;
+    in property <bool> fixable;
+    in property <bool> is-list;
+    // меняется файл, и только по кнопке «Сохранить»
+    in property <bool> staged;
+    in property <bool> dirty;
+    in property <bool> apps;
+    in property <bool> profiles;
+    // обход включён: после сохранения его стоит перезапустить
+    in property <bool> restart;
+    callback add(string) -> bool;
+    callback remove(int);
+    callback use(int);
+    callback search(string);
+    callback check(bool);
+    callback paste();
+    callback import();
+    callback export-file();
+    callback browse();
+    callback save(bool);
+    callback close();
+}
+
+component ListRow inherits Press {
+    in property <string> name;
+    in property <string> hint;
+    height: 66px;
+    VerticalLayout {
+        x: 16px; width: parent.width - 60px; padding-top: 11px; padding-bottom: 11px;
+        Label { text: root.name; }
+        Label { text: root.hint; font-size: 13px; color: Theme.muted; }
+    }
+    Icon { x: parent.width - 32px; width: 16px; height: 16px; commands: "M9 18l6-6-6-6"; }
+}
+
+export component ListsPage inherits Rectangle {
+    Flickable {
+        content-height: box.preferred-height;
+        box := VerticalLayout {
+            x: 0; width: min(root.width, 1120px);
+            padding: 28px; spacing: 10px; alignment: start;
+            Label { text: L.t("Сайты и списки", "Sites and lists"); font-size: 23px; font-weight: 600; height: 34px; }
+            Label { text: L.t("Какие сайты идут через обход, а какие нет.", "Which sites go through the bypass and which don't."); font-size: 13px; color: Theme.muted; }
+            Card {
+                VerticalLayout {
+                    padding: 16px; spacing: 10px;
+                    Label { text: L.t("Проверить сайт", "Check a site"); height: 18px; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        site := TextField { horizontal-stretch: 1; placeholder: L.t("например twitch.tv", "e.g. twitch.tv"); accepted => { Lists.check(self.text); } }
+                        VerticalLayout { alignment: center; Pill { text: L.t("Проверить", "Check"); enabled: !Lists.busy; clicked => { Lists.check(site.text); } } }
+                    }
+                    if Lists.result != "" : Label { text: Lists.result; font-size: 13px; wrap: word-wrap; color: Home.tone(Lists.result-tone); }
+                    if Lists.can-add : HorizontalLayout { alignment: start; Pill { text: L.t("Добавить в «Мои домены»", "Add to My domains"); quiet: true; enabled: !Home.busy; clicked => { Lists.add-checked(); } } }
+                }
+            }
+            Label { text: L.t("Мои списки", "My lists"); font-size: 13px; color: Theme.muted; height: 24px; }
+            ListRow { name: L.t("Мои домены", "My domains"); hint: L.t("эти сайты тоже идут через обход", "these sites also go through the bypass"); clicked => { Lists.open(0); } }
+            ListRow { name: L.t("Исключения", "Exclusions"); hint: L.t("эти сайты обход не трогает", "the bypass leaves these sites alone"); clicked => { Lists.open(1); } }
+            ListRow { name: L.t("IP-исключения", "IP exclusions"); hint: L.t("эти IP-адреса обход не трогает", "the bypass leaves these IPs alone"); clicked => { Lists.open(2); } }
+            ListRow { name: L.t("Добавить сайт из буфера обмена", "Add a site from the clipboard"); hint: L.t("скопируйте адрес сайта и нажмите — он попадёт в «Мои домены»", "copy a site address and click — it goes to My domains"); enabled: !Home.busy; clicked => { Lists.paste(); } }
+            Label { text: L.t("Другое", "Other"); font-size: 13px; color: Theme.muted; height: 24px; }
+            ListRow { name: L.t("Сайты для проверки", "Test sites"); hint: L.t("их открывает подбор стратегии", "the strategy test opens them"); clicked => { Lists.open(3); } }
+            ListRow {
+                name: Lists.fetching ? L.t("Скачиваю список IPSet…", "Downloading the IPSet list…") : L.t("Обновить список IPSet", "Update IPSet list");
+                hint: L.t("свежий список адресов от Flowseal  ·  сейчас IPSet: ", "a fresh address list from Flowseal  ·  IPSet now: ") + Lists.ipset;
+                enabled: !Lists.fetching && !Home.busy; clicked => { Lists.fetch(); }
+            }
+        }
+    }
+}
+
+export component EditBox inherits Modal {
+    property <bool> asking;
+    function leave() { if Edit.dirty { root.asking = true; } else { Edit.close(); } }
+    function add() { if Edit.add(input.text) { input.text = ""; } input.focus(); }
+    has-input: true; wide: 640px; tall: 640px;
+    cancel => { root.leave(); }
+    VerticalLayout {
+        padding: 20px; spacing: 10px;
+        Label { text: Edit.title; font-size: 18px; font-weight: 600; height: 26px; }
+        Label { text: Edit.hint; font-size: 13px; color: Theme.muted; wrap: word-wrap; }
+        HorizontalLayout {
+            spacing: 8px;
+            input := TextField { horizontal-stretch: 1; placeholder: Edit.placeholder; init => { self.focus(); } accepted => { root.add(); } escaped => { root.leave(); } }
+            VerticalLayout { alignment: center; Pill { text: Edit.profiles ? L.t("Сохранить текущие", "Save current") : L.t("Добавить", "Add"); clicked => { root.add(); } } }
+            if Edit.apps : VerticalLayout { alignment: center; Pill { text: L.t("Обзор…", "Browse…"); quiet: true; clicked => { Edit.browse(); } } }
+        }
+        if Edit.is-list : TextField { placeholder: L.t("поиск по списку", "search the list"); edited(t) => { Edit.search(t); } escaped => { root.leave(); } }
+        if Edit.note != "" : HorizontalLayout {
+            spacing: 10px;
+            Label { text: Edit.note; font-size: 13px; wrap: word-wrap; color: Home.tone(Edit.note-tone); horizontal-stretch: 1; }
+            if Edit.fixable : Link { text: L.t("Исправить", "Fix"); clicked => { Edit.check(true); } }
+        }
+        Rectangle {
+            vertical-stretch: 1; min-height: 60px;
+            background: Theme.bg; border-radius: 10px; clip: true;
+            if Edit.items.length == 0 : Label { text: L.t("Пусто", "Empty"); color: Theme.dim; }
+            Flickable {
+                content-height: Edit.items.length * 36px + 8px;
+                for e[i] in Edit.items : Rectangle {
+                    x: 4px; y: 4px + i * 36px; width: parent.width - 8px; height: 36px; border-radius: 8px;
+                    background: t.has-hover ? Theme.hover : transparent;
+                    t := TouchArea { mouse-cursor: Edit.profiles ? pointer : default; clicked => { Edit.use(e.index); } }
+                    HorizontalLayout {
+                        padding-left: 12px; padding-right: 4px; spacing: 10px;
+                        Label { text: e.text; color: e.on ? Theme.accent : Theme.text; horizontal-stretch: e.sub == "" ? 1 : 0; }
+                        if e.sub != "" : Label { text: e.sub; font-size: 13px; color: Theme.muted; horizontal-stretch: 1; }
+                        VerticalLayout { alignment: center; IconButton { width: 26px; height: 26px; icon: "M18 6L6 18 M6 6l12 12"; clicked => { Edit.remove(e.index); } } }
+                    }
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: 14px; height: 20px;
+            Label { text: Edit.summary; font-size: 13px; color: Theme.muted; horizontal-stretch: 1; }
+            if Edit.is-list : Link { text: L.t("Вставить", "Paste"); clicked => { Edit.paste(); } }
+            if Edit.is-list || Edit.profiles : Link { text: L.t("Из файла", "From file"); clicked => { Edit.import(); } }
+            if Edit.is-list || Edit.profiles : Link { text: L.t("В файл", "To file"); clicked => { Edit.export-file(); } }
+            if Edit.is-list : Link { text: L.t("Найти дубли и ошибки", "Find duplicates and errors"); clicked => { Edit.check(false); } }
+        }
+        HorizontalLayout {
+            spacing: 8px; height: 36px;
+            Label { text: root.asking ? L.t("Изменения не сохранены.", "Changes are not saved.") : ""; color: Theme.warn; horizontal-stretch: 1; }
+            if !root.asking : Pill { text: Edit.staged ? L.t("Отмена", "Cancel") : L.t("Закрыть", "Close"); quiet: Edit.staged; clicked => { root.leave(); } }
+            if root.asking : Pill { text: L.t("Не сохранять", "Don't save"); quiet: true; clicked => { Edit.close(); } }
+            if Edit.staged : Pill { text: L.t("Сохранить", "Save"); quiet: Edit.restart; enabled: Edit.dirty; clicked => { Edit.save(false); } }
+            if Edit.staged && Edit.restart : Pill { text: L.t("Сохранить и перезапустить обход", "Save and restart the bypass"); enabled: Edit.dirty && !Home.busy; clicked => { Edit.save(true); } }
+        }
+    }
+}

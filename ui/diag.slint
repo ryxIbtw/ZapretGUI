@@ -1,0 +1,82 @@
+import { Theme, Label, Icon, L } from "theme.slint";
+import { Pill, Modal } from "widgets.slint";
+import { Home } from "home.slint";
+
+export struct DiagRow { title: string, detail: string, tone: int, button: string }
+
+export global Diag {
+    in property <[DiagRow]> rows;
+    in property <string> summary;
+    in property <int> summary-tone;
+    in property <bool> running;
+    in property <bool> measuring;
+    callback run();
+    callback fix(int);
+    callback speed();
+    callback save();
+    callback clear-discord();
+}
+
+export component DiagPage inherits Rectangle {
+    property <bool> ask-discord;
+    VerticalLayout {
+        padding: 28px; padding-bottom: 0; spacing: 10px;
+        HorizontalLayout {
+            spacing: 8px; height: 36px;
+            Label { text: L.t("Диагностика", "Diagnostics"); font-size: 23px; font-weight: 600; horizontal-stretch: 1; }
+            Pill { text: L.t("Проверить снова", "Run again"); enabled: !Diag.running; clicked => { Diag.run(); } }
+        }
+        Label { text: Diag.summary; color: Home.tone(Diag.summary-tone); height: 20px; }
+        Flickable {
+            vertical-stretch: 1;
+            content-height: list.preferred-height;
+            list := VerticalLayout {
+                spacing: 4px; alignment: start;
+                for d[i] in Diag.rows : Rectangle {
+                    border-radius: 10px; background: Theme.surface;
+                    HorizontalLayout {
+                        padding: 10px; padding-left: 14px; spacing: 12px;
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 22px; height: 22px; border-radius: 11px;
+                                background: Home.tone(d.tone).mix(Theme.surface, 0.2);
+                                Icon {
+                                    width: 13px; height: 13px; stroke: Home.tone(d.tone); stroke-width: 1.8px;
+                                    commands: d.tone == 3 ? "M5 12.5l4.5 4.5L19 7.5" : d.tone == 4 ? "M12 4v10 M12 18.4v1.6" : "M18 6L6 18 M6 6l12 12";
+                                }
+                            }
+                        }
+                        VerticalLayout {
+                            horizontal-stretch: 1; alignment: center; spacing: 2px;
+                            Label { text: d.title; wrap: word-wrap; }
+                            if d.detail != "" : Label { text: d.detail; font-size: 13px; color: Theme.muted; wrap: word-wrap; }
+                        }
+                        if d.button != "" : VerticalLayout { alignment: center; Pill { text: d.button; quiet: true; enabled: !Diag.running; clicked => { Diag.fix(i); } } }
+                    }
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px; height: 36px; alignment: start;
+            Pill { text: Diag.measuring ? L.t("Замеряю…", "Measuring…") : L.t("Скорость YouTube", "YouTube speed"); quiet: true; enabled: !Diag.measuring; clicked => { Diag.speed(); } }
+            Pill { text: L.t("Сохранить отчёт", "Save report"); quiet: true; enabled: Diag.rows.length > 0; clicked => { Diag.save(); } }
+            Pill { text: L.t("Очистить кэш Discord", "Clear Discord cache"); quiet: true; enabled: !Diag.running; clicked => { root.ask-discord = true; } }
+        }
+    }
+    if root.ask-discord : Modal {
+        wide: 460px; tall: 176px;
+        cancel => { root.ask-discord = false; }
+        accept-it => { root.ask-discord = false; Diag.clear-discord(); }
+        VerticalLayout {
+            padding: 20px; spacing: 12px;
+            Label { text: L.t("Очистить кэш Discord?", "Clear the Discord cache?"); font-size: 18px; font-weight: 600; height: 26px; }
+            Label { text: L.t("Discord закроется, его кэш удалится. Сообщения и вход в аккаунт останутся.", "Discord closes and its cache is deleted. Messages and your sign-in stay."); wrap: word-wrap; color: Theme.muted; vertical-stretch: 1; vertical-alignment: top; }
+            HorizontalLayout {
+                alignment: end; spacing: 8px; height: 36px;
+                Pill { text: L.t("Отмена", "Cancel"); quiet: true; clicked => { root.ask-discord = false; } }
+                Pill { text: L.t("Очистить", "Clear"); clicked => { root.ask-discord = false; Diag.clear-discord(); } }
+            }
+        }
+    }
+}

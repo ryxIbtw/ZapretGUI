@@ -1,0 +1,113 @@
+// Окно с вопросом или сообщением и первый запуск. Тексты и кнопки приходят из программы.
+import { Theme, Label, L } from "theme.slint";
+import { Pill, Modal } from "widgets.slint";
+
+export global Dialog {
+    in property <bool> open;
+    in property <string> title;
+    in property <string> text;
+    in property <[string]> buttons;
+    // главное действие нельзя отменить
+    in property <bool> danger;
+    callback answer(int);
+}
+
+export global Welcome {
+    in property <bool> open;
+    in property <bool> busy;
+    in property <string> title;
+    in property <string> text;
+    in property <[string]> buttons;
+    callback press(int);
+}
+
+// Знакомство: показывается один раз.
+export global Tour {
+    in property <bool> open;
+    callback done(bool);
+}
+
+component Message inherits Modal {
+    in property <string> title;
+    in property <string> text;
+    in property <[string]> buttons;
+    in property <bool> danger;
+    in property <bool> busy;
+    callback press(int);
+    property <length> body-height: body.preferred-height;
+    wide: 520px;
+    tall: body-height + 26px + 28px + 40px + (buttons.length > 0 ? 50px : 0px);
+    VerticalLayout {
+        padding: 20px; spacing: 14px;
+        Label { text: root.title; font-size: 18px; font-weight: 600; height: 26px; }
+        Flickable {
+            vertical-stretch: 1;
+            content-height: body.preferred-height;
+            body := Text {
+                x: 0; y: 0; width: min(root.wide, root.width - 40px) - 40px;
+                text: root.text; wrap: word-wrap; font-size: 14px; color: Theme.text;
+            }
+        }
+        if root.busy : Rectangle {
+            height: 3px; border-radius: 1.5px; background: Theme.knob; clip: true;
+            Rectangle { width: 30%; x: Theme.still ? parent.width * 0.35 : (parent.width * 1.3) * mod(animation-tick() / 1.6s, 1) - self.width; border-radius: 1.5px; background: Theme.accent; }
+        }
+        if root.buttons.length > 0 : HorizontalLayout {
+            spacing: 8px; alignment: end;
+            for b[i] in root.buttons : Pill {
+                text: b; quiet: i < root.buttons.length - 1;
+                background: root.danger && i == root.buttons.length - 1 ? (self.hot ? Theme.danger.darker(0.12) : Theme.danger) : self.quiet ? (self.hot ? Theme.knob.mix(Theme.text, 0.88) : Theme.knob) : self.hot ? Theme.accent.mix(Theme.text, 0.82) : Theme.accent;
+                clicked => { root.press(i); }
+            }
+        }
+    }
+}
+
+export component DialogBox inherits Message {
+    title: Dialog.title; text: Dialog.text; buttons: Dialog.buttons; danger: Dialog.danger;
+    press(i) => { Dialog.answer(i); }
+    cancel => { Dialog.answer(0); }
+    accept-it => { if !Dialog.danger { Dialog.answer(Dialog.buttons.length - 1); } }
+}
+
+export component WelcomeBox inherits Message {
+    background: Theme.bg; // главная без папки zapret ещё пустая
+    title: Welcome.title; text: Welcome.text; buttons: Welcome.buttons; busy: Welcome.busy;
+    press(i) => { Welcome.press(i); }
+    accept-it => { if !Welcome.busy { Welcome.press(Welcome.buttons.length - 1); } }
+}
+
+component Tip inherits HorizontalLayout {
+    in property <string> number;
+    in property <string> title;
+    in property <string> text;
+    spacing: 12px;
+    Label { width: 22px; text: number; font-weight: 600; color: Theme.accent; horizontal-alignment: center; }
+    VerticalLayout {
+        horizontal-stretch: 1;
+        Label { text: title; height: 21px; }
+        Label { text: root.text; font-size: 13px; color: Theme.muted; height: 19px; }
+    }
+}
+
+export component TourBox inherits Modal {
+    background: Theme.bg;
+    wide: 560px; tall: box.preferred-height;
+    cancel => { Tour.done(false); }
+    accept-it => { Tour.done(true); }
+    box := VerticalLayout {
+        padding: 24px; spacing: 14px;
+        Label { text: L.t("Добро пожаловать!", "Welcome!"); font-size: 24px; font-weight: 600; height: 28px; horizontal-alignment: center; }
+        Label { text: L.t("ZapretGUI включает обход блокировок YouTube и Discord одной кнопкой.", "ZapretGUI turns on the YouTube and Discord bypass with one button."); color: Theme.muted; wrap: word-wrap; horizontal-alignment: center; }
+        Tip { number: "1"; title: L.t("Подберите стратегию", "Find a strategy"); text: L.t("программа сама проверит все и покажет лучшие", "the app tests all and shows the best"); }
+        Tip { number: "2"; title: L.t("Включите обход", "Turn the bypass on"); text: L.t("большой кнопкой или из значка в трее", "with the big button or from the tray icon"); }
+        Tip { number: "3"; title: L.t("Программа следит сама", "The app keeps watch"); text: L.t("скажет из трея, если YouTube или Discord перестали открываться", "tells you from the tray if YouTube or Discord stop opening"); }
+        Tip { number: "4"; title: L.t("Нужен другой сайт?", "Need another site?"); text: L.t("«Сайты и списки» → «Проверить сайт»", "Sites and lists → Check a site"); }
+        Tip { number: "5"; title: L.t("Ставите родителям?", "Setting it up for family?"); text: L.t("в настройках есть простой режим: одна кнопка", "there is a simple mode in settings: one button"); }
+        HorizontalLayout {
+            spacing: 8px; alignment: center; padding-top: 4px;
+            Pill { text: L.t("Позже", "Later"); quiet: true; clicked => { Tour.done(false); } }
+            Pill { text: L.t("Подобрать стратегию", "Find a strategy"); clicked => { Tour.done(true); } }
+        }
+    }
+}

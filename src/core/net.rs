@@ -1,0 +1,220 @@
+//! Запросы HTTP(S) встроенным в Windows WinHTTP. Проверки сайтов идут без прокси, скачивание — как настроено в Windows.
+use super::sys::{from_wide, wide};
+use std::ffi::c_void;
+use std::io::{Error, ErrorKind, Result};
+use std::ptr::{null, null_mut};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
+use windows_sys::Win32::Networking::WinHttp::*;
+use windows_sys::Win32::System::Time::SystemTimeToFileTime;
+
+/// Для проверок сайтов — как у браузера, для GitHub и подобных — имя программы.
+pub const BROWSER: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)";
+pub const APP: &str = "ZapretGUI";
+
+struct Handle(*mut c_void);
+
+// WinHTTP разрешает пользоваться дескриптором из любого потока
+unsafe impl Send for Handle {}
+
+impl Handle {
+    fn new(h: *mut c_void) -> Result<Handle> {
+        if h.is_null() { Err(Error::last_os_error()) } else { Ok(Handle(h)) }
+    }
+}
+
+impl Drop for Handle {
+    fn drop(&mut self) {
+        unsafe { WinHttpCloseHandle(self.0) };
+    }
+}
+
+fn check(ok: i32) -> Result<()> {
+    if ok == 0 { Err(Error::last_os_error()) } else { Ok(()) }
+}
+
+fn option(h: &Handle, name: u32, value: u32) -> Result<()> {
+    check(unsafe { WinHttpSetOption(h.0, name, (&raw const value).cast(), 4) })
+}
+
+/// Соединения одного клиента переиспользуются; новый клиент — всегда новое соединение.
+pub struct Client {
+    session: Handle,
+    pub redirects: bool,
+    /// Держать соединение открытым для следующего запроса.
+    pub keep_alive: bool,
+}
+
+pub struct Response {
+    // порядок важен: запрос закрывается раньше соединения
+    request: Handle,
+    _connection: Handle,
+    pub status: u32,
+}
+
+impl Client {
+    pub fn new(agent: &str, timeout: Duration) -> Result<Client> {
+        Client::open(agent, timeout, WINHTTP_ACCESS_TYPE_NO_PROXY)
+    }
+
+    fn open(agent: &str, timeout: Duration, proxy: u32) -> Result<Client> {
+        let agent = wide(agent);
+        let s = Handle::new(unsafe { WinHttpOpen(agent.as_ptr(), proxy, null(), null(), 0) })?;
+        let ms = timeout.as_millis() as i32;
+        check(unsafe { WinHttpSetTimeouts(s.0, ms, ms, ms, ms) })?;
+        // та же версия TLS, что у программы на C#: время ответа в статистике остаётся сравнимым
+        option(&s, WINHTTP_OPTION_SECURE_PROTOCOLS, WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2)?;
+        // Общий для всей программы запас открытых соединений выключен: иначе проверка пошла бы по чужому готовому соединению
+        // и сайт показался бы рабочим. На старых Windows такого запаса нет, как и этой настройки.
+        let _ = option(&s, WINHTTP_OPTION_DISABLE_GLOBAL_POOLING, 1);
+        // оборванное соединение — это результат проверки, а не повод молча попробовать ещё
+        let _ = option(&s, WINHTTP_OPTION_FAILED_CONNECTION_RETRIES, 0);
+        Ok(Client { session: s, redirects: false, keep_alive: false })
+    }
+
+    /// Возвращается, когда пришли заголовки ответа. Любой код (даже 404) — это ответ, а не ошибка.
+    pub fn send(&self, method: &str, url: &str, headers: &str) -> Result<Response> {
+        let bad = || Error::new(ErrorKind::InvalidInput, format!("URL: {url}"));
+        let (secure, rest) = match url.split_once("://").ok_or_else(bad)? {
+            ("https", r) => (true, r),
+            ("http", r) => (false, r),
+            _ => return Err(bad()),
+        };
+        let (host, path) = rest.split_at(rest.find(['/', '?']).unwrap_or(rest.len()));
+        let (host, port) = match host.rsplit_once(':') {
+            Some((h, p)) if !p.ends_with(']') => (h, p.parse().map_err(|_| bad())?),
+            _ => (host, if secure { 443 } else { 80 }),
+        };
+        let path = if path.starts_with('/') { path.to_string() } else { format!("/{path}") };
+        let (host, path, method, headers) = (wide(host), wide(&path), wide(method), wide(headers));
+        unsafe {
+            let c = Handle::new(WinHttpConnect(self.session.0, host.as_ptr(), port, 0))?;
+            let flags = if secure { WINHTTP_FLAG_SECURE } else { 0 };
+            let r = Handle::new(WinHttpOpenRequest(c.0, method.as_ptr(), path.as_ptr(), null(), null(), null(), flags))?;
+            if !self.redirects {
+                option(&r, WINHTTP_OPTION_REDIRECT_POLICY, WINHTTP_OPTION_REDIRECT_POLICY_NEVER)?;
+            }
+            if !self.keep_alive {
+                option(&r, WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_DISABLE_KEEP_ALIVE)?;
+            }
+            let len = headers.len() as u32 - 1;
+            check(WinHttpSendRequest(r.0, if len == 0 { null() } else { headers.as_ptr() }, len, null(), 0, 0, 0))?;
+            check(WinHttpReceiveResponse(r.0, null_mut()))?;
+            let (mut status, mut size) = (0u32, 4u32);
+            let what = WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER;
+            check(WinHttpQueryHeaders(r.0, what, null(), (&raw mut status).cast(), &mut size, null_mut()))?;
+            Ok(Response { request: r, _connection: c, status })
+        }
+    }
+}
+
+impl Response {
+    /// 0 — ответ закончился.
+    pub fn read(&mut self, buf: &mut [u8]) -> Result<usize> {
+        let mut n = 0;
+        check(unsafe { WinHttpReadData(self.request.0, buf.as_mut_ptr().cast(), buf.len() as u32, &mut n) })?;
+        Ok(n as usize)
+    }
+
+    /// Ответ целиком, но не больше max байт (с точностью до последнего куска).
+    pub fn body(&mut self, max: usize) -> Result<Vec<u8>> {
+        let mut out = Vec::new();
+        let mut buf = vec![0; 65536];
+        while out.len() < max {
+            match self.read(&mut buf)? {
+                0 => break,
+                n => out.extend_from_slice(&buf[..n]),
+            }
+        }
+        Ok(out)
+    }
+
+    /// Время сервера из заголовка Date, в сотнях наносекунд от 1601 года.
+    pub fn date(&self) -> Option<u64> {
+        let mut st: SYSTEMTIME = unsafe { std::mem::zeroed() };
+        let mut size = size_of::<SYSTEMTIME>() as u32;
+        let mut ft = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+        let what = WINHTTP_QUERY_DATE | WINHTTP_QUERY_FLAG_SYSTEMTIME;
+        let ok = unsafe {
+            WinHttpQueryHeaders(self.request.0, what, null(), (&raw mut st).cast(), &mut size, null_mut()) != 0
+                && SystemTimeToFileTime(&st, &mut ft) != 0
+        };
+        ok.then_some(u64::from(ft.dwHighDateTime) << 32 | u64::from(ft.dwLowDateTime))
+    }
+}
+
+/// Выполняет работу в отдельном потоке и ждёт не дольше limit. Нужен, потому что WinHTTP считает время отдельно
+/// для каждого шага и каждого адреса сайта. Опоздавший поток сам закончит чуть позже, его ответ не нужен.
+pub fn within<T: Send + 'static>(limit: Duration, f: impl FnOnce() -> Option<T> + Send + 'static) -> Option<T> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::Builder::new().stack_size(256 * 1024).spawn(move || drop(tx.send(f()))).ok()?;
+    rx.recv_timeout(limit).ok()?
+}
+
+/// Текст страницы (не больше max байт). Коды ошибок (404 и т. п.) — это ошибка.
+pub fn download(url: &str, agent: &str, headers: &str, limit: Duration, max: usize) -> std::result::Result<String, String> {
+    let (url, agent, headers) = (url.to_string(), agent.to_string(), headers.to_string());
+    let get = move || -> Result<String> {
+        let mut c = Client::new(&agent, limit)?;
+        c.redirects = true;
+        let mut r = c.send("GET", &url, &headers)?;
+        if r.status >= 400 {
+            return Err(Error::other(format!("HTTP {}", r.status)));
+        }
+        Ok(String::from_utf8_lossy(&r.body(max)?).trim_start_matches('\u{feff}').into())
+    };
+    // чтение тела может быть дольше ожидания ответа, как и раньше: общий запас втрое больше
+    match within(limit * 3, move || Some(get())) {
+        Some(Ok(s)) => Ok(s),
+        Some(Err(e)) => Err(message(&e)),
+        None => Err(super::lang::t("Сервер не ответил вовремя", "The server did not answer in time").into()),
+    }
+}
+
+/// Скачивает файл целиком. step — сколько ждать каждого шага, а не всего файла: на медленном интернете он идёт долго.
+pub fn fetch(url: &str, step: Duration, max: usize, cancelled: &dyn Fn() -> bool) -> std::result::Result<Vec<u8>, String> {
+    let get = || -> Result<Vec<u8>> {
+        let mut c = Client::open(APP, step, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY)?;
+        c.redirects = true;
+        let mut r = c.send("GET", url, "Cache-Control: no-cache")?;
+        if r.status >= 400 {
+            return Err(Error::other(format!("HTTP {}", r.status)));
+        }
+        let (mut out, mut buf) = (Vec::new(), vec![0; 65536]);
+        loop {
+            if cancelled() {
+                return Err(Error::other(super::lang::t("Отменено", "Cancelled")));
+            }
+            match r.read(&mut buf)? {
+                0 => return Ok(out),
+                n => out.extend_from_slice(&buf[..n]),
+            }
+            if out.len() > max {
+                return Err(Error::other(super::lang::t("Файл слишком большой", "The file is too big")));
+            }
+        }
+    };
+    get().map_err(|e| message(&e))
+}
+
+/// Текст ошибки WinHTTP: обычная таблица Windows этих кодов не знает.
+fn message(e: &Error) -> String {
+    use windows_sys::Win32::System::Diagnostics::Debug::*;
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    let Some(code @ 12000..=12999) = e.raw_os_error() else { return e.to_string() };
+    let mut buf = [0u16; 512];
+    unsafe {
+        let module = GetModuleHandleW(wide("winhttp.dll").as_ptr());
+        let flags = FORMAT_MESSAGE_FROM_HMODULE | FORMAT_MESSAGE_IGNORE_INSERTS;
+        FormatMessageW(flags, module, code as u32, 0, buf.as_mut_ptr(), buf.len() as u32, null());
+    }
+    format!("{} ({code})", from_wide(&buf).trim())
+}
+
+/// Время ответа в мс; None — не открылся за это время.
+pub fn probe(url: &str, limit: Duration) -> Option<u32> {
+    let url = url.to_string();
+    let start = Instant::now();
+    within(limit, move || Client::new(BROWSER, limit).ok()?.send("GET", &url, "").ok().map(|_| start.elapsed().as_millis() as u32))
+}

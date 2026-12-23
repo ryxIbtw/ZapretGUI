@@ -1,0 +1,202 @@
+// Общие части страниц: карточки-кнопки, поле ввода, окно поверх страницы.
+import { Theme, Label, Icon, L } from "theme.slint";
+
+export struct Choice { text: string, on: bool }
+
+// Карточка, которую можно нажать.
+export component Press inherits Rectangle {
+    in property <bool> enabled: true;
+    out property <bool> hot: touch.has-hover && enabled;
+    out property <bool> down: touch.pressed && enabled;
+    callback clicked <=> touch.clicked;
+    callback scrolled <=> touch.scroll-event;
+    background: self.hot ? Theme.hover : Theme.surface;
+    border-radius: 12px;
+    animate background { duration: Theme.quick; easing: ease-out; }
+    drop-shadow-blur: 10px; drop-shadow-offset-y: 2px; drop-shadow-color: Theme.shadow;
+    touch := TouchArea { enabled: root.enabled; mouse-cursor: root.enabled ? pointer : default; }
+    @children
+}
+
+export component IconButton inherits Press {
+    in property <string> icon;
+    width: 36px; height: 36px;
+    border-radius: 8px;
+    drop-shadow-color: transparent;
+    background: self.down ? Theme.line : self.hot ? Theme.knob : Theme.knob.with-alpha(0);
+    Icon { width: 18px; height: 18px; commands: icon; stroke: !root.enabled ? Theme.dim : root.hot ? Theme.text : Theme.muted; }
+}
+
+export component Pill inherits Press {
+    in property <string> text;
+    // спокойная кнопка: не главное действие
+    in property <bool> quiet;
+    height: 36px; border-radius: 8px;
+    drop-shadow-color: transparent;
+    width: label.preferred-width + 32px;
+    opacity: root.enabled ? 1 : 0.45;
+    background: quiet ? (self.down ? Theme.line : self.hot ? Theme.knob.mix(Theme.text, 0.88) : Theme.knob) : self.down ? Theme.accent.darker(0.2) : self.hot ? Theme.accent.mix(Theme.text, 0.82) : Theme.accent;
+    label := Label { text: root.text; color: quiet ? Theme.text : Theme.on-accent; font-weight: quiet ? 400 : 600; }
+}
+
+export component Link inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    callback clicked <=> touch.clicked;
+    height: 20px;
+    width: label.preferred-width;
+    touch := TouchArea { enabled: root.enabled; mouse-cursor: root.enabled ? pointer : default; }
+    label := Label { text: root.text; font-size: 13px; animate color { duration: Theme.quick; } color: !root.enabled ? Theme.dim : touch.has-hover ? Theme.text : Theme.accent; }
+}
+
+export component TextField inherits Rectangle {
+    in-out property <string> text <=> input.text;
+    in property <string> placeholder;
+    callback edited(string);
+    callback accepted();
+    callback left();
+    callback escaped();
+    // стрелки вверх (-1) и вниз (1)
+    callback moved(int);
+    // место слева под значок
+    in property <length> lead;
+    out property <bool> active: input.has-focus;
+    forward-focus: input;
+    public function blur() { input.clear-focus(); }
+    property <length> cursor;
+    height: 38px; border-radius: 8px;
+    background: Theme.bg;
+    border-width: 1px; border-color: input.has-focus ? Theme.accent : Theme.line;
+    animate border-color { duration: Theme.quick; }
+    clip: true;
+    input := TextInput {
+        // длинный текст сдвигается, чтобы курсор был виден
+        x: 12px + root.lead - max(0px, root.cursor - (root.width - 28px - root.lead));
+        width: max(root.width - 24px - root.lead, self.preferred-width);
+        height: parent.height;
+        single-line: true;
+        vertical-alignment: center;
+        font-size: 14px; color: Theme.text;
+        selection-background-color: Theme.accent; selection-foreground-color: Theme.on-accent;
+        cursor-position-changed(p) => { root.cursor = p.x; }
+        edited => { root.edited(self.text); }
+        accepted => { root.accepted(); }
+        key-pressed(e) => {
+            if e.text == Key.Escape { root.escaped(); return accept; }
+            if e.text == Key.UpArrow { root.moved(-1); return accept; }
+            if e.text == Key.DownArrow { root.moved(1); return accept; }
+            reject
+        }
+        changed has-focus => { if !self.has-focus { root.left(); } }
+    }
+    if input.text == "" && root.placeholder != "" : Label { x: 12px + root.lead; width: parent.width - 24px - root.lead; text: root.placeholder; color: Theme.dim; }
+}
+
+// Окно поверх страницы: Esc — отмена, Enter — главное действие.
+export component Modal inherits Rectangle {
+    in property <length> wide: 520px;
+    in property <length> tall;
+    // в окне есть поле ввода — курсор сразу в нём, а не в самом окне
+    in property <bool> has-input;
+    callback cancel();
+    callback accept-it();
+    background: #000000a0;
+    TouchArea { }
+    keys := FocusScope {
+        init => { if !root.has-input { self.focus(); } }
+        key-pressed(e) => {
+            if e.text == Key.Escape { root.cancel(); return accept; }
+            if e.text == Key.Return { root.accept-it(); return accept; }
+            reject
+        }
+    }
+    Rectangle {
+        width: box.width; height: box.height; border-radius: 12px; background: Theme.surface;
+        drop-shadow-blur: 32px; drop-shadow-offset-y: 8px; drop-shadow-color: #00000066;
+    }
+    box := Rectangle {
+        width: min(root.wide, parent.width - 40px); height: min(root.tall, parent.height - 40px);
+        background: Theme.surface; border-radius: 12px; border-width: 1px; border-color: Theme.line;
+        clip: true;
+        @children
+    }
+}
+
+export component Switch inherits Rectangle {
+    in property <bool> on;
+    width: 44px; height: 24px; border-radius: 12px;
+    background: on ? Theme.accent : Theme.knob;
+    animate background { duration: Theme.quick; }
+    Rectangle {
+        x: root.on ? 23px : 3px;
+        animate x { duration: Theme.quick; easing: ease-out; }
+        width: 18px; height: 18px; border-radius: 9px;
+        background: root.on ? Theme.knob-on : Theme.knob-off;
+    }
+}
+
+// Список вариантов под карточкой.
+export component Menu inherits PopupWindow {
+    in property <[Choice]> choices;
+    in property <length> item: 38px;
+    in property <length> limit: 392px;
+    callback picked(int);
+    height: min(limit, choices.length * item + 12px);
+    Rectangle {
+        background: Theme.surface;
+        border-radius: 12px; border-width: 1px; border-color: Theme.line;
+        Flickable {
+            x: 6px; y: 6px; width: parent.width - 12px; height: parent.height - 12px;
+            content-height: choices.length * item;
+            for c[i] in choices : Rectangle {
+                y: i * item; height: item; width: parent.width;
+                border-radius: 8px;
+                background: t.has-hover ? Theme.hover : transparent;
+                t := TouchArea { clicked => { root.picked(i); root.close(); } }
+                Label { x: 12px; width: parent.width - 40px; text: c.text; color: c.on ? Theme.accent : Theme.text; }
+                if c.on : Icon { x: parent.width - 26px; width: 14px; height: 14px; commands: "M5 12.5l4.5 4.5L19 7.5"; stroke: Theme.accent; stroke-width: 2px; }
+            }
+        }
+    }
+}
+
+export component Tab inherits Rectangle {
+    in property <string> text;
+    in property <bool> on;
+    callback clicked <=> t.clicked;
+    height: 36px; width: label.preferred-width + 32px; border-radius: 8px;
+    background: on ? Theme.accent-deep : t.has-hover ? Theme.hover : Theme.hover.with-alpha(0);
+    animate background { duration: Theme.quick; }
+    t := TouchArea { mouse-cursor: pointer; }
+    label := Label { text: root.text; color: root.on ? Theme.accent : t.has-hover ? Theme.text : Theme.muted; font-weight: root.on ? 600 : 400; }
+}
+
+// Поле на несколько строк.
+export component TextArea inherits Rectangle {
+    in-out property <string> text <=> input.text;
+    in property <bool> read-only;
+    in property <length> size: 13px;
+    callback escaped();
+    forward-focus: input;
+    background: Theme.bg; border-radius: 8px; clip: true;
+    border-width: 1px; border-color: input.has-focus ? Theme.accent : Theme.line;
+    flick := Flickable {
+        x: 10px; y: 8px; width: parent.width - 20px; height: parent.height - 16px;
+        content-height: max(self.height, input.preferred-height);
+        input := TextInput {
+            width: parent.width; height: max(flick.height, self.preferred-height);
+            single-line: false; wrap: word-wrap; read-only: root.read-only;
+            font-size: root.size; color: Theme.text;
+            selection-background-color: Theme.accent; selection-foreground-color: Theme.on-accent;
+            // текст прокручивается за курсором
+            cursor-position-changed(p) => {
+                if p.y + flick.content-y < 0 { flick.content-y = -p.y; }
+                else if p.y + 20px + flick.content-y > flick.height { flick.content-y = flick.height - p.y - 20px; }
+            }
+            key-pressed(e) => {
+                if e.text == Key.Escape { root.escaped(); return accept; }
+                reject
+            }
+        }
+    }
+}

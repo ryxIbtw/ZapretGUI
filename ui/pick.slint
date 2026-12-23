@@ -1,0 +1,195 @@
+import { Theme, Label, Icon, L } from "theme.slint";
+import { Press, Pill, Link, Modal, Choice } from "widgets.slint";
+import { Home } from "home.slint";
+
+export struct PickCell { text: string, tone: int }
+export struct PickRow { name: string, place: string, tie: bool, works: bool, chosen: bool, cells: [PickCell], dots: [int] }
+
+export global Pick {
+    // окно перед подбором
+    in property <bool> setup;
+    in property <[Choice]> items;
+    in property <bool> dpi;
+    in property <bool> can-dpi;
+    in property <bool> ready;
+    in property <string> lead;
+    in property <string> sites;
+    in property <string> count;
+    in property <int> selected;
+    in property <int> quick;
+    in property <string> warning;
+    in property <bool> can-accept;
+    callback flip(int);
+    callback all(bool);
+    callback only-quick();
+    callback mode(bool);
+    callback accept-vpn();
+    callback start();
+    callback close();
+    // результаты
+    in property <bool> results;
+    in property <string> title;
+    in property <string> result-lead;
+    in property <string> vpn;
+    in property <[string]> columns;
+    in property <[PickRow]> rows;
+    in property <bool> has-choice;
+    in property <bool> has-report;
+    in property <bool> old;
+    callback choose(int);
+    callback apply();
+    callback dismiss();
+    callback open-report();
+    callback copy();
+}
+
+component Option inherits Rectangle {
+    in property <string> title;
+    in property <string> hint;
+    in property <bool> on;
+    in property <bool> enabled: true;
+    callback clicked <=> touch.clicked;
+    horizontal-stretch: 1; preferred-width: 1px;
+    height: 82px; border-radius: 12px;
+    background: on ? Theme.accent-deep : Theme.hover;
+    border-width: 1px; border-color: on ? Theme.accent : transparent;
+    opacity: enabled ? 1 : 0.45;
+    touch := TouchArea { enabled: root.enabled; mouse-cursor: pointer; }
+    VerticalLayout {
+        padding: 9px; padding-left: 14px; padding-right: 10px; spacing: 2px;
+        Label { text: root.title; height: 18px; }
+        Label { text: root.hint; font-size: 12px; color: Theme.muted; wrap: word-wrap; vertical-alignment: top; }
+    }
+}
+
+component Notice inherits Rectangle {
+    in property <string> text;
+    in property <string> link;
+    callback clicked <=> l.clicked;
+    border-radius: 10px;
+    background: Theme.warn.mix(Theme.surface, 0.12);
+    border-width: 1px; border-color: Theme.warn.mix(Theme.surface, 0.35);
+    VerticalLayout {
+        padding: 10px; padding-left: 14px; spacing: 4px;
+        Label { text: root.text; font-size: 13px; wrap: word-wrap; }
+        HorizontalLayout {
+            alignment: start; height: root.link == "" ? 0px : 20px; visible: root.link != "";
+            l := Link { text: root.link; height: parent.height; }
+        }
+    }
+}
+
+export component SetupBox inherits Modal {
+    wide: 620px; tall: 640px;
+    cancel => { Pick.close(); }
+    accept-it => { if Pick.ready && Pick.selected > 0 { Pick.start(); } }
+    VerticalLayout {
+        padding: 20px; spacing: 10px;
+        Label { text: L.t("Подбор стратегии", "Find a strategy"); font-size: 18px; font-weight: 600; height: 26px; }
+        Label { text: Pick.lead; font-size: 13px; color: Theme.muted; wrap: word-wrap; }
+        HorizontalLayout {
+            spacing: 8px;
+            Option { title: L.t("Обычный", "Standard"); hint: Pick.sites; on: !Pick.dpi; clicked => { Pick.mode(false); } }
+            Option {
+                title: L.t("DPI (обрыв на 16–20 КБ)", "DPI (16–20 KB freeze)"); enabled: Pick.can-dpi; on: Pick.dpi; clicked => { Pick.mode(true); }
+                hint: L.t("серверы из списка hyperion-cs; IPSet на время станет «все IP»", "servers from the hyperion-cs list; IPSet becomes “any IP” meanwhile");
+            }
+        }
+        if Pick.warning != "" : Notice { text: Pick.warning; link: Pick.can-accept ? L.t("Исключения настроены, больше не спрашивать", "Exclusions are set, don't ask again") : ""; clicked => { Pick.accept-vpn(); } }
+        HorizontalLayout {
+            spacing: 14px; height: 20px;
+            Label { text: L.t("Какие проверить", "Which to test"); font-size: 13px; color: Theme.muted; horizontal-stretch: 1; }
+            if Pick.quick >= 2 : Link { text: L.t("Быстро: лучших ", "Quick: best ") + Pick.quick; clicked => { Pick.only-quick(); } }
+            Link { text: L.t("Все", "All"); clicked => { Pick.all(true); } }
+            Link { text: L.t("Ни одной", "None"); clicked => { Pick.all(false); } }
+        }
+        Rectangle {
+            vertical-stretch: 1; min-height: 60px; border-radius: 12px; background: Theme.bg; clip: true;
+            area := Flickable {
+                x: 6px; y: 6px; width: parent.width - 12px; height: parent.height - 12px;
+                content-height: ceil(Pick.items.length / 2) * 30px;
+                for c[i] in Pick.items : Rectangle {
+                    x: mod(i, 2) * area.width / 2; y: floor(i / 2) * 30px; width: area.width / 2; height: 30px; border-radius: 8px;
+                    background: t.has-hover ? Theme.hover : transparent;
+                    t := TouchArea { mouse-cursor: pointer; clicked => { Pick.flip(i); } }
+                    Rectangle {
+                        x: 9px; width: 16px; height: 16px; border-radius: 5px;
+                        background: c.on ? Theme.accent : Theme.knob;
+                        if c.on : Icon { width: 12px; height: 12px; commands: "M5 12.5l4.5 4.5L19 7.5"; stroke: Theme.on-accent; stroke-width: 2px; }
+                    }
+                    Label { x: 34px; width: parent.width - 40px; text: c.text; color: c.on ? Theme.text : Theme.muted; }
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px; height: 36px;
+            Label { text: Pick.ready ? Pick.count : L.t("Смотрю, не мешает ли VPN…", "Checking whether a VPN gets in the way…"); font-size: 13px; color: Theme.muted; horizontal-stretch: 1; }
+            Pill { text: L.t("Отмена", "Cancel"); quiet: true; clicked => { Pick.close(); } }
+            Pill { text: Pick.warning == "" ? L.t("Начать", "Start") : L.t("Всё равно начать", "Start anyway"); enabled: Pick.ready && Pick.selected > 0; clicked => { Pick.start(); } }
+        }
+    }
+}
+
+component ResultLine inherits HorizontalLayout {
+    padding-left: 12px; padding-right: 12px; spacing: 6px;
+}
+
+export component ResultsBox inherits Modal {
+    wide: 780px; tall: 700px;
+    cancel => { Pick.dismiss(); }
+    accept-it => { if Pick.has-choice { Pick.apply(); } }
+    VerticalLayout {
+        padding: 20px; spacing: 10px;
+        Label { text: Pick.title; font-size: 18px; font-weight: 600; height: 26px; }
+        Label { text: Pick.result-lead; font-size: 13px; color: Theme.muted; wrap: word-wrap; }
+        if Pick.vpn != "" : Notice { text: Pick.vpn; }
+        ResultLine {
+            height: 18px;
+            Label { width: 26px; text: "#"; font-size: 12px; color: Theme.dim; }
+            Label { text: L.t("Стратегия", "Strategy"); font-size: 12px; color: Theme.dim; horizontal-stretch: 1; }
+            for c in Pick.columns : Label { width: 68px; text: c; font-size: 12px; color: Theme.dim; }
+            Label { width: 64px; text: L.t("История", "History"); font-size: 12px; color: Theme.dim; }
+        }
+        Flickable {
+            vertical-stretch: 1; min-height: 60px;
+            content-height: list.preferred-height;
+            list := VerticalLayout {
+                spacing: 4px; alignment: start;
+                for r[i] in Pick.rows : Rectangle {
+                    height: 36px; border-radius: 10px;
+                    background: r.chosen ? Theme.accent-deep : t.has-hover && r.works ? Theme.hover : Theme.bg;
+                    border-width: 1px; border-color: r.chosen ? Theme.accent : transparent;
+                    t := TouchArea {
+                        enabled: r.works; mouse-cursor: r.works ? pointer : default;
+                        clicked => { Pick.choose(i); }
+                        double-clicked => { Pick.choose(i); Pick.apply(); }
+                    }
+                    ResultLine {
+                        Label { width: 26px; text: r.place; font-size: 13px; color: r.tie ? Theme.accent : Theme.dim; }
+                        Label { text: r.name; color: r.works ? Theme.text : Theme.dim; font-weight: i == 0 && r.works ? 600 : 400; horizontal-stretch: 1; }
+                        for c in r.cells : Label { width: r.cells.length == 1 ? Pick.columns.length * 74px - 6px : 68px; text: c.text; font-size: 13px; color: Home.tone(c.tone); }
+                        Rectangle {
+                            width: 64px;
+                            if r.dots.length == 0 : Label { x: 0; text: "—"; color: Theme.dim; }
+                            for d[n] in r.dots : Rectangle {
+                                x: n * 12px; width: 8px; height: 8px; border-radius: 4px;
+                                background: d == 2 ? Theme.good : d == 1 ? Theme.warn : d == 0 ? Theme.danger : Theme.knob;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: 14px; height: 36px;
+            if Pick.has-report : VerticalLayout { alignment: center; Link { text: L.t("Открыть отчёт", "Open report"); clicked => { Pick.open-report(); } } }
+            VerticalLayout { alignment: center; Link { text: L.t("Скопировать результаты", "Copy results"); clicked => { Pick.copy(); } } }
+            Label { text: Pick.old ? "" : L.t("«Отмена» вернёт то, что работало до подбора", "Cancel restores what was running before"); font-size: 12px; color: Theme.dim; horizontal-stretch: 1; horizontal-alignment: right; }
+            HorizontalLayout {
+                spacing: 8px;
+                Pill { text: Pick.old ? L.t("Закрыть", "Close") : L.t("Отмена", "Cancel"); quiet: true; clicked => { Pick.dismiss(); } }
+                Pill { text: L.t("Применить", "Apply"); enabled: Pick.has-choice; clicked => { Pick.apply(); } }
+            }
+        }
+    }
+}

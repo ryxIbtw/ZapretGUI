@@ -35,9 +35,6 @@ Installers:
 - Architecture: x64
   InstallerUrl: $url
   InstallerSha256: $sha
-- Architecture: x86
-  InstallerUrl: $url
-  InstallerSha256: $sha
 ManifestType: installer
 ManifestVersion: 1.6.0
 "@, $utf8)

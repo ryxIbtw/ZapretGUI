@@ -1,0 +1,1285 @@
+//! Поведение программы: включение и выключение, сторож, проверки сайтов, автовосстановление, пауза, предупреждения.
+//! Сам модуль ничего не запускает: он отвечает, что сделать (`Effect`), а делает это `app::engine`.
+use super::dt::Dt;
+use super::journal::{Journal, SteadyValue};
+use super::lang::t;
+use super::net_check::{DISCORD, YOUTUBE, host_of, urls};
+use super::prefs::Prefs;
+use super::recovery::{MAX_TRIES, RestartGuard, WatchStep};
+use super::stats::{Rec, Service, StatsFile, View};
+use super::zapret::{GameMode, Ipset, WS_DEFAULT, Zapret};
+use super::flow_test::Mode;
+use super::task::Task;
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+mod comfort;
+mod editor;
+mod find;
+mod picking;
+mod settings;
+mod upkeep;
+pub use comfort::*;
+pub use editor::*;
+pub use find::*;
+pub use picking::*;
+pub use settings::*;
+pub use upkeep::*;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tone {
+    Plain,
+    Muted,
+    Accent,
+    Good,
+    Warn,
+    Danger,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Notice {
+    Info,
+    Warning,
+    Error,
+}
+
+/// Что сделать снаружи.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Effect {
+    /// Стратегия и «ставить службой». Ответ — `finished`.
+    Start(String, bool),
+    /// Ответ — `finished`.
+    Stop,
+    /// Проверить сайты. Ответ — `checked`.
+    Check,
+    /// Уведомление из трея.
+    Notify(Notice, String, String),
+    /// Короткая строка внизу окна; true — ошибка.
+    Say(String, bool),
+    /// Действие не получилось: название и причина.
+    Failed(String, String),
+    /// Узнать, что мешает подбору. Ответ — `setup_checked`.
+    CheckPick,
+    /// Подобрать стратегию: события — `pick_event`, конец — `picked`.
+    Pick { list: Vec<String>, mode: Mode, flowseal: bool, prev: String },
+    CancelPick,
+    /// Подбор по расписанию: узнать, что ему мешает. Ответ — `scheduled_checked`.
+    CheckScheduled,
+    /// Открывается ли сайт. Ответ — `probed`.
+    Probe(String),
+    /// Скачать список IPSet; true — раз в неделю, без человека. Ответ — `ipset_fetched`.
+    FetchIpset(bool),
+    /// Создать или убрать задачу планировщика. Ответ — `task_done`.
+    SetTask(Task, bool),
+    /// Поменялись тема, цвет или масштаб.
+    Look,
+    /// Открыть редактор цветов.
+    EditScheme,
+    /// Включили или выключили простой режим.
+    Layout,
+    /// Выбран язык; true — английский.
+    Lang(bool),
+    /// Занять сочетание клавиш: модификаторы и клавиша; None — отпустить.
+    Hotkey(Option<(u32, u32)>),
+    /// Открыть страницу «Диагностика».
+    ShowDiagnostics,
+    /// Не вышли ли новые версии. Ответ — `updates_seen`.
+    CheckUpdates,
+    /// Последний релиз; true — автообновление. Ответ — `release_found`.
+    FindRelease(Target, bool),
+    /// Долгая работа. Ответ — `job_done`.
+    Job(Job),
+    /// Вернуть прошлую версию программы. Ответ — `rolled_back`.
+    Rollback,
+    /// Спросить, куда сохранить настройки и откуда загрузить. Ответы — `export` и `ask_import`.
+    AskExport,
+    AskImport,
+    /// Папку — в Корзину; число файлов — для журнала. Ответ — `recycled`.
+    Recycle(PathBuf, usize),
+    /// Создать ярлыки. Ответ — `shortcuts_done`.
+    Shortcuts,
+    /// Закрыть программу; true — и запустить снова.
+    Exit(bool),
+}
+
+/// Состояние системы на сейчас.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Seen {
+    pub pids: Vec<u32>,
+    pub service: bool,
+    pub service_strategy: Option<String>,
+    /// Запущенная программа из списка «Обход вместе с программами».
+    pub program: Option<String>,
+}
+
+/// Итог проверки сайтов.
+#[derive(Clone, Debug, Default)]
+pub struct Sites {
+    pub ms: Vec<Option<u32>>,
+    pub fails: String,
+    /// Интернет вообще есть.
+    pub net: bool,
+    /// VPN выдаёт подставные адреса: проверка шла через него.
+    pub fake: Option<String>,
+    /// Свои сервисы в том же порядке, что `own_services`.
+    pub own: Vec<Option<u32>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum OnFail {
+    Show,
+    /// Не запустилась при перезапуске — сторож попробует ещё.
+    Watchdog,
+    /// Стратегию выбрала программа: вернуть прежнюю.
+    GoBack { back: String, prev: String },
+    /// Не запустилась и прежняя.
+    StillOff,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Op {
+    Start { name: String, service: bool, text: &'static str, fail: OnFail },
+    Stop,
+    Pick(Picking),
+    Job(Job),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BannerAction {
+    StartService,
+    Pick,
+    Diagnostics,
+    Update(Target),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Banner {
+    pub text: String,
+    pub action: Option<BannerAction>,
+    pub tone: Tone,
+}
+
+// чем меньше число, тем важнее
+const SYSTEM: u8 = 1;
+const SITES: u8 = 2;
+const VPN: u8 = 3;
+const UPDATE: u8 = 4;
+
+/// Что показать крупно на главной.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Headline {
+    pub title: String,
+    pub sub: String,
+    pub tone: Tone,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrayState {
+    Off,
+    On,
+    Busy,
+    Bad,
+}
+
+/// Плитка с переключателем или выбором.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tile {
+    Autostart,
+    Watchdog,
+    Ws,
+    Game,
+    Ipset,
+    CloseToTray,
+    GuiStart,
+}
+
+impl Tile {
+    fn from_key(key: &str) -> Option<Tile> {
+        Some(match key {
+            "auto" => Tile::Autostart,
+            "watch" => Tile::Watchdog,
+            "ws" => Tile::Ws,
+            "game" => Tile::Game,
+            "ipset" => Tile::Ipset,
+            "tray" => Tile::CloseToTray,
+            "guistart" => Tile::GuiStart,
+            _ => return None,
+        })
+    }
+}
+
+pub struct Control {
+    pub prefs: Prefs,
+    pub journal: Journal,
+    pub stats: StatsFile,
+    pub z: Arc<Zapret>,
+    pub strategies: Vec<String>,
+    pub selected: String,
+    autostart: bool,
+    op: Option<Op>,
+    running: bool,
+    service: bool,
+    active: Option<String>,
+    guard: RestartGuard,
+    checking: bool,
+    /// Меняется при каждом включении и выключении: проверка, начатая до него, уже ни о чём не говорит.
+    epoch: u32,
+    check_epoch: u32,
+    check_at: Option<Dt>,
+    last: Option<(Dt, Sites, [String; YOUTUBE + DISCORD])>,
+    sig: SteadyValue,
+    vpn: Option<String>,
+    just_started: bool,
+    notified: bool,
+    bad_streak: u32,
+    tried: Vec<String>,
+    gave_up: Option<Dt>,
+    own_bad: BTreeMap<String, u32>,
+    pause: Option<(Dt, String)>,
+    program_seen: bool,
+    by_program: bool,
+    weekly_at: Option<Dt>,
+    banners: BTreeMap<u8, Banner>,
+    /// Растёт с каждой записью в журнал.
+    pub journal_len: u32,
+    /// Растёт, когда поменяли избранное или заметку.
+    pub pages_rev: u32,
+    setup: Option<Setup>,
+    results: Option<Results>,
+    unseen_pick: bool,
+    editor: Option<Editor>,
+    prompt: Option<Prompt>,
+    site_check: Option<SiteCheck>,
+    /// Список IPSet сейчас скачивается, и когда его проверяли.
+    fetching: bool,
+    ipset_at: Option<Dt>,
+    /// Задачи планировщика: программа с Windows и подбор по расписанию.
+    gui_start: bool,
+    scheduled: bool,
+    task_busy: bool,
+    /// Окно открыто.
+    window: bool,
+    /// Папка программы: сюда пишется файл переносного режима.
+    pub app_dir: PathBuf,
+    /// Сеть, в которой компьютер сейчас: ключ и название.
+    net: Option<(String, String)>,
+    upkeep: Upkeep,
+    out: Vec<Effect>,
+}
+
+impl Control {
+    pub fn new(prefs: Prefs, z: Arc<Zapret>, seen: &Seen) -> Control {
+        let dir = prefs.data_dir();
+        let strategies = z.strategies();
+        let from_service = seen.service_strategy.clone().filter(|s| seen.service && strategies.contains(s));
+        let mut selected = from_service.unwrap_or_else(|| prefs.get_or("Strategy", ""));
+        if !strategies.contains(&selected) {
+            selected = strategies.iter().find(|s| *s == "general").or(strategies.first()).cloned().unwrap_or_default();
+        }
+        let mut c = Control {
+            autostart: seen.service || prefs.flag("Autostart", false),
+            journal: Journal { path: dir.join("events.log") },
+            stats: StatsFile::new(dir.join("stats.tsv")),
+            prefs, z, strategies, selected,
+            op: None, running: false, service: false, active: None, guard: RestartGuard::default(),
+            checking: false, epoch: 0, check_epoch: 0, check_at: None, last: None, sig: SteadyValue::default(), vpn: None,
+            just_started: false, notified: false, bad_streak: 0, tried: Vec::new(), gave_up: None, own_bad: BTreeMap::new(),
+            pause: None, program_seen: false, by_program: false, weekly_at: None, banners: BTreeMap::new(), journal_len: 0, pages_rev: 0,
+            setup: None, results: None, unseen_pick: false,
+            editor: None, prompt: None, site_check: None, fetching: false, ipset_at: None,
+            gui_start: false, scheduled: false, task_busy: false,
+            window: false, app_dir: std::env::current_exe().ok().and_then(|p| Some(p.parent()?.into())).unwrap_or_default(),
+            net: None, upkeep: Upkeep::default(), out: Vec::new(),
+        };
+        c.refresh(seen);
+        c.guard.expected = c.running;
+        c
+    }
+
+    /// Запись о запуске и первая проверка.
+    pub fn launched(&mut self, version: &str) {
+        let state = match (&self.active, self.running) {
+            (a, true) => format!("{}{}", t(" · обход уже включён: ", " · bypass already on: "), a.as_deref().unwrap_or("?")),
+            _ => t(" · обход выключен", " · bypass off").into(),
+        };
+        self.log(format!("{}{version}, zapret v{}{state}", t("Программа запущена, ZapretGUI v", "App started, ZapretGUI v"), self.z.version()));
+        // службу могли остановить нарочно, поэтому сторож её сам не поднимает, а предлагает
+        if self.service && !self.running && self.watchdog() {
+            self.log(t(
+                "Служба zapret установлена, но остановлена — сторож её не трогает, запуск по кнопке",
+                "The zapret service is installed but stopped — the watchdog leaves it, start it with the button",
+            ));
+            self.banner(SYSTEM, t("Служба zapret остановлена", "The zapret service is stopped"), Some(BannerAction::StartService), Tone::Warn);
+        }
+        self.check_now();
+    }
+
+    pub fn closed(&mut self) {
+        let tail = if self.running { t(" (обход продолжает работать)", " (bypass keeps running)") } else { "" };
+        self.log(format!("{}{tail}", t("Программа закрыта", "App closed")));
+    }
+
+    pub fn effects(&mut self) -> Vec<Effect> {
+        std::mem::take(&mut self.out)
+    }
+
+    pub fn log(&mut self, text: impl AsRef<str>) {
+        self.journal.add(text.as_ref());
+        self.journal_len += 1;
+    }
+
+    fn save(&mut self, name: &str, value: &str) {
+        if let Err(e) = self.prefs.set(name, value) {
+            self.out.push(Effect::Say(format!("{}{e}", t("Настройка не сохранилась: ", "The setting was not saved: ")), true));
+        }
+    }
+
+    fn notify(&mut self, kind: Notice, title: impl Into<String>, text: impl Into<String>) {
+        self.out.push(Effect::Notify(kind, title.into(), text.into()));
+    }
+
+    pub fn say(&mut self, text: impl Into<String>, error: bool) {
+        self.out.push(Effect::Say(text.into(), error));
+    }
+
+    // ---------- состояние ----------
+
+    /// Идёт включение, выключение или подбор, или подбор закончился и ждёт выбора.
+    pub fn busy(&self) -> bool {
+        self.op.is_some() || self.results.as_ref().is_some_and(Results::waiting)
+    }
+    pub fn running(&self) -> bool {
+        self.running
+    }
+    /// Обход включён или хотя бы установлен службой.
+    pub fn is_active(&self) -> bool {
+        self.running || self.service
+    }
+    pub fn checking(&self) -> bool {
+        self.checking
+    }
+    pub fn watchdog(&self) -> bool {
+        self.prefs.flag("Watchdog", true)
+    }
+    pub fn close_to_tray(&self) -> bool {
+        self.prefs.flag("CloseToTray", true)
+    }
+    /// Окно впервые спряталось в трей: один раз сказать, как закрыть программу совсем.
+    pub fn hidden_to_tray(&mut self) {
+        if !self.prefs.flag("TrayHintShown", false) {
+            self.save("TrayHintShown", "1");
+            self.notify(
+                Notice::Info,
+                t("Zapret работает в трее", "Zapret is in the tray"),
+                t("Чтобы закрыть приложение полностью, нажмите правой кнопкой на значок → Выход.", "To quit completely, right-click the icon → Quit."),
+            );
+        }
+    }
+    fn notify_on(&self) -> bool {
+        self.prefs.flag("NotifyBroken", true)
+    }
+    fn auto_fix(&self) -> bool {
+        self.prefs.flag("AutoFix", false)
+    }
+    pub fn paused_until(&self) -> Option<Dt> {
+        self.pause.as_ref().filter(|_| !self.is_active()).map(|(until, _)| *until)
+    }
+
+    /// Программы, вместе с которыми включается обход.
+    pub fn programs(&self) -> Vec<String> {
+        split(&self.prefs.get_or("AutoApps", ""), '|')
+    }
+
+    pub fn favorites(&self) -> Vec<String> {
+        split(&self.prefs.get_or("Favorites", ""), '|').into_iter().filter(|f| self.strategies.contains(f)).collect()
+    }
+
+    /// Стратегии для меню: сначала избранные.
+    pub fn menu_order(&self) -> Vec<(String, bool)> {
+        let fav = self.favorites();
+        let mut all: Vec<(String, bool)> = self.strategies.iter().map(|s| (s.clone(), fav.contains(s))).collect();
+        all.sort_by_key(|(_, fav)| !fav);
+        all
+    }
+
+    /// Свои сервисы на главной, не больше трёх: имя и адрес.
+    pub fn own_services(&self) -> Vec<(String, String)> {
+        let all = self.prefs.get_or("Services", "");
+        let one = |s: &str| s.split_once('|').filter(|(_, u)| u.starts_with("http") && !u.contains('|')).map(|(n, u)| (n.to_string(), u.to_string()));
+        all.split(';').filter_map(one).take(3).collect()
+    }
+
+    fn refresh(&mut self, seen: &Seen) {
+        let was = self.running;
+        self.running = !seen.pids.is_empty();
+        self.service = seen.service;
+        self.active = if seen.service {
+            seen.service_strategy.clone()
+        } else {
+            let pid = self.prefs.get_or("RunPid", "").parse::<u32>().ok();
+            pid.filter(|p| seen.pids.contains(p)).and_then(|_| self.prefs.get("RunStrategy"))
+        };
+        if was != self.running {
+            self.epoch += 1;
+        }
+    }
+
+    // ---------- раз в две секунды ----------
+
+    pub fn tick(&mut self, now: Dt, seen: &Seen, playing: impl FnOnce() -> bool) {
+        if self.busy() {
+            return;
+        }
+        self.refresh(seen);
+        if (self.running || !self.service) && self.banners.get(&SYSTEM).is_some_and(|b| b.action == Some(BannerAction::StartService)) {
+            self.banners.remove(&SYSTEM); // службу уже запустили или убрали
+        }
+        self.watch(now);
+        self.follow_programs(seen.program.as_deref());
+        self.check_pause(now);
+        self.weekly(now);
+        self.recheck_site(now);
+        if self.busy() || self.checking {
+            return;
+        }
+        self.weekly_ipset(now);
+        self.look_for_updates(now);
+        let soon = self.check_at.is_some_and(|at| now >= at);
+        let minute = self.check_at.is_none() && self.last.as_ref().is_none_or(|(at, ..)| !(0.0..=60.0).contains(&now.since(*at)));
+        if soon || minute && !(self.prefs.flag("GameQuiet", true) && playing()) {
+            self.check_now();
+        }
+    }
+
+    /// Обход должен работать, а его нет.
+    fn watch(&mut self, now: Dt) {
+        if self.busy() || self.running || !self.guard.expected {
+            return;
+        }
+        let stopped = t("Обход остановился", "Bypass stopped");
+        if !self.watchdog() {
+            self.guard.expected = false;
+            self.log(t("winws завершился (сторож выключен, перезапуска нет)", "winws exited (watchdog off, no restart)"));
+            return self.notify(Notice::Warning, stopped, t("winws завершился", "winws has exited"));
+        }
+        match self.guard.next(now) {
+            WatchStep::None => {}
+            WatchStep::GiveUp => {
+                self.log(t(
+                    "winws снова завершился — 3 перезапуска за 5 минут не помогли, сторож остановился",
+                    "winws exited again — 3 restarts in 5 minutes didn't help, watchdog gave up",
+                ));
+                self.notify(
+                    Notice::Error,
+                    stopped,
+                    t(
+                        "Перезапуск не помог. Попробуйте другую стратегию или диагностику.",
+                        "Restarting didn't help. Try another strategy or run diagnostics.",
+                    ),
+                );
+            }
+            WatchStep::Restart => {
+                let n = self.guard.count();
+                self.log(format!("{}{n}/{MAX_TRIES})", t("winws завершился — сторож перезапускает (", "winws exited — watchdog restarting (")));
+                self.notify(Notice::Warning, stopped, t("Перезапускаю…", "Restarting…"));
+                self.start(OnFail::Watchdog);
+            }
+        }
+    }
+
+    /// Программа из списка запустилась — включить обход, все закрылись — выключить, если включали сами.
+    /// Важен сам запуск: если человек выключил обход во время игры, включать его снова не нужно.
+    fn follow_programs(&mut self, program: Option<&str>) {
+        if self.busy() || self.program_seen == program.is_some() {
+            return;
+        }
+        self.program_seen = program.is_some();
+        match program {
+            Some(p) if !self.is_active() => {
+                self.log(format!("{}{p}{}", t("Запущена ", "Started: "), t(" — включаю обход", " — turning the bypass on")));
+                self.start(OnFail::Show);
+                self.by_program = self.busy();
+            }
+            None if self.by_program && self.is_active() => {
+                self.log(t("Программы из списка закрыты — выключаю обход", "Listed apps closed — turning the bypass off"));
+                self.stop();
+            }
+            _ => {}
+        }
+    }
+
+    fn check_pause(&mut self, now: Dt) {
+        if self.busy() || self.pause.is_none() {
+            return;
+        }
+        if self.is_active() {
+            self.pause = None; // включили раньше
+        } else if self.pause.as_ref().is_some_and(|(until, _)| now >= *until) {
+            let name = self.pause.take().map(|(_, name)| name).unwrap_or_default();
+            self.log(t("Пауза закончилась — обход включается", "Pause over — turning the bypass on"));
+            if self.strategies.contains(&name) {
+                self.selected = name;
+            }
+            self.start(OnFail::Show);
+        }
+    }
+
+    fn weekly(&mut self, now: Dt) {
+        if !self.prefs.flag("WeeklySummary", true) || self.weekly_at.is_some_and(|at| (0.0..3600.0).contains(&now.since(at))) {
+            return;
+        }
+        self.weekly_at = Some(now);
+        let to = now.date();
+        let today = to.iso()[..10].to_string();
+        let last = self.prefs.get("WeeklyLast").and_then(|s| Dt::parse_iso(&format!("{s} 00:00:00")));
+        if last.is_some_and(|l| to.since(l) < 7.0 * 86400.0) {
+            return;
+        }
+        self.save("WeeklyLast", &today);
+        if last.is_none() {
+            return; // первый раз — отсчёт начинается сегодня
+        }
+        let from = to.add_days(-7);
+        let mut recs = StatsFile::new(self.stats.path.clone()).load(from);
+        recs.retain(|r| r.t < to);
+        let Some((text, outages)) = summary(&recs, from, to, now, ", ") else { return };
+        self.log(format!("{}{text}", t("Сводка за неделю: ", "Weekly summary: ")));
+        self.notify(if outages > 3 { Notice::Warning } else { Notice::Info }, t("Zapret за неделю", "Zapret this week"), text);
+    }
+
+    // ---------- включение и выключение ----------
+
+    /// Большая кнопка. Остановленную службу она запускает снова.
+    pub fn toggle(&mut self) {
+        if self.busy() {
+            return;
+        }
+        self.by_program = false;
+        if self.running { self.stop() } else { self.start(OnFail::Show) }
+    }
+
+    fn start(&mut self, fail: OnFail) {
+        if self.busy() {
+            return;
+        }
+        if self.selected.is_empty() {
+            return self.say(t("Не найдено ни одной стратегии (.bat)", "No strategies (.bat) found"), true);
+        }
+        let text = if self.is_active() { t("Перезапуск…", "Restarting…") } else { t("Запуск…", "Starting…") };
+        self.begin(Op::Start { name: self.selected.clone(), service: self.autostart, text, fail });
+        self.out.push(Effect::Start(self.selected.clone(), self.autostart));
+    }
+
+    fn stop(&mut self) {
+        self.begin(Op::Stop);
+        self.out.push(Effect::Stop);
+    }
+
+    fn begin(&mut self, op: Op) {
+        self.banners.remove(&SITES); // это было про прежнее включение
+        self.guard.expected = false;
+        self.epoch += 1;
+        self.op = Some(op);
+    }
+
+    /// Обход включился, выключился или не запустился. pid — None у службы.
+    pub fn finished(&mut self, now: Dt, result: Result<Option<u32>, String>, seen: &Seen) {
+        let Some(op) = self.op.take_if(|op| !matches!(op, Op::Pick(_) | Op::Job(_))) else { return };
+        self.epoch += 1;
+        match (op, result) {
+            (Op::Start { name, service, .. }, Ok(pid)) => {
+                self.save("RunPid", &pid.unwrap_or(0).to_string());
+                self.save("RunStrategy", &name);
+                self.guard.expected = true;
+                self.pause = None;
+                self.log(format!("{}{name}{}", t("Обход включён: ", "Bypass on: "), if service { t(" (служба)", " (service)") } else { "" }));
+                self.just_started = true; // через несколько секунд проверить, открываются ли сайты
+                self.check_at = Some(now.add_secs(6));
+            }
+            (Op::Stop, Ok(_)) => {
+                self.log(t("Обход выключен", "Bypass off"));
+                self.check_at = Some(now.add_secs(2));
+            }
+            (Op::Pick(_) | Op::Job(_), _) => {}
+            (op, Err(e)) => {
+                let (text, name, fail) = match op {
+                    Op::Start { text, name, fail, .. } => (text, name, fail),
+                    _ => (STOPPING.get(), String::new(), OnFail::Show),
+                };
+                let title = text.trim_end_matches('…').to_string();
+                self.log(format!("{}{title}): {e}", t("Ошибка (", "Error (")));
+                self.start_failed(now, name, fail, title, e);
+            }
+        }
+        self.refresh(seen);
+    }
+
+    fn start_failed(&mut self, now: Dt, name: String, fail: OnFail, title: String, error: String) {
+        match fail {
+            OnFail::Show => self.out.push(Effect::Failed(title, error)),
+            OnFail::Watchdog => self.guard.restart_failed(now),
+            OnFail::GoBack { back, prev } => {
+                self.log(format!(
+                    "{}{name}{}{back}",
+                    t("Автовосстановление: ", "Auto-recovery: "),
+                    t(" не запустилась, возвращаю ", " did not start, going back to ")
+                ));
+                self.save("Strategy", &back);
+                self.save("PrevStrategy", &prev);
+                self.selected = back;
+                self.start(OnFail::StillOff);
+            }
+            OnFail::StillOff => {
+                self.tried.clear();
+                if self.watchdog() {
+                    self.guard.restart_failed(now);
+                } else {
+                    self.notify(
+                        Notice::Error,
+                        t("Обход выключен", "Bypass is off"),
+                        t("Программа не смогла его запустить. Откройте её.", "The app could not start it. Open the app."),
+                    );
+                }
+            }
+        }
+    }
+
+    // ---------- стратегия ----------
+
+    pub fn select(&mut self, name: &str) {
+        self.select_with(name, OnFail::Show);
+    }
+
+    fn select_with(&mut self, name: &str, fail: OnFail) {
+        if self.busy() || name == self.selected || !self.strategies.iter().any(|s| s == name) {
+            return;
+        }
+        self.log(format!("{}{} → {name}", t("Стратегия сменена: ", "Strategy changed: "), self.selected));
+        let old = std::mem::replace(&mut self.selected, name.into());
+        if !old.is_empty() {
+            self.save("PrevStrategy", &old);
+        }
+        self.save("Strategy", name);
+        if self.is_active() {
+            self.start(fail);
+        }
+    }
+
+    /// Стрелки: по избранным, если их хотя бы две, иначе по всем.
+    pub fn step(&mut self, forward: bool) {
+        let fav = self.favorites();
+        let list: Vec<&String> = self.strategies.iter().filter(|s| fav.len() < 2 || fav.contains(s)).collect();
+        let n = list.len();
+        if n == 0 {
+            return;
+        }
+        let i = match (list.iter().position(|s| **s == self.selected), forward) {
+            (Some(i), true) => (i + 1) % n,
+            (Some(i), false) => (i + n - 1) % n,
+            (None, true) => 0,
+            (None, false) => n - 1,
+        };
+        let name = list[i].clone();
+        self.select(&name);
+    }
+
+    // ---------- пауза ----------
+
+    pub fn pause(&mut self, now: Dt, minutes: i64) {
+        if self.busy() || !self.is_active() {
+            return;
+        }
+        let until = now.add_secs(minutes * 60);
+        self.pause = Some((until, self.selected.clone()));
+        self.log(format!("{}{minutes}{}", t("Пауза обхода на ", "Bypass paused for "), t(" мин", " min")));
+        self.stop();
+        self.say(format!("{}{}", t("Пауза до ", "Paused until "), clock(until)), false);
+    }
+
+    pub fn resume(&mut self, now: Dt) {
+        if let Some((until, _)) = &mut self.pause {
+            *until = now;
+        }
+        self.check_pause(now);
+    }
+
+    // ---------- проверка сайтов ----------
+
+    pub fn check_now(&mut self) {
+        if self.checking {
+            return;
+        }
+        self.checking = true;
+        self.check_at = None;
+        self.check_epoch = self.epoch;
+        self.out.push(Effect::Check);
+    }
+
+    pub fn checked(&mut self, now: Dt, s: Sites) {
+        self.checking = false;
+        if self.check_epoch != self.epoch {
+            // обход переключили посреди проверки: она не про нынешнее состояние — проверить ещё раз
+            self.check_at = self.check_at.or(Some(now.add_secs(2)));
+            return;
+        }
+        let was_ok = self.sites_ok();
+        self.sync_vpn(s.fake.as_deref());
+        let ok = |r: &[Option<u32>]| r.iter().flatten().count() as i32;
+        let (yt, dc) = s.ms.split_at(YOUTUBE.min(s.ms.len()));
+        let own = self.own_services();
+        let extra = own.iter().zip(&s.own).map(|((name, _), ms)| {
+            format!("{}={}", name.replace([',', '='], " "), ms.map_or(-1, i64::from))
+        });
+        let on = self.is_active();
+        let rec = Rec {
+            t: now,
+            on,
+            strategy: if on { self.active.as_ref().unwrap_or(&self.selected).clone() } else { String::new() },
+            yt: ok(yt), yt_max: YOUTUBE as i32, dc: ok(dc), dc_max: DISCORD as i32,
+            yt_ms: average(yt).map_or(-1, |v| v as i32), dc_ms: average(dc).map_or(-1, |v| v as i32),
+            net: s.net, extra: extra.collect::<Vec<_>>().join(","), fails: s.fails.clone(), vpn: s.fake.is_some(),
+        };
+        let keep = self.stats_keep();
+        if let Err(e) = self.stats.add(&rec, keep) {
+            self.say(format!("{}{e}", t("Статистика не записалась: ", "Statistics were not saved: ")), true);
+        }
+        let (net, vpn) = (s.net, s.fake.is_some());
+        self.last = Some((now, s, urls()));
+        self.own_alerts(net && !vpn);
+        if vpn {
+            self.sig.reset(); // через VPN — в журнал не пишем: это не про обход
+        } else {
+            let sig = format!("YouTube {}/{YOUTUBE}, Discord {}/{DISCORD}", rec.yt, rec.dc);
+            // одиночные скачки 3/3 → 2/3 → 3/3 не пишем: они вытесняли из журнала важное
+            if self.sig.changed(&sig) {
+                let tail = if self.running { "" } else { t(" (обход выключен)", " (bypass off)") };
+                self.log(format!("{}{sig}{tail}", t("Доступность: ", "Availability: ")));
+            }
+        }
+        if self.running && was_ok && !self.sites_ok() && net && !vpn {
+            self.say(
+                t("YouTube или Discord перестал открываться — попробуйте другую стратегию", "YouTube or Discord stopped working — try another strategy"),
+                true,
+            );
+        }
+        self.judge(now, net, vpn);
+    }
+
+    /// Уведомления и автовосстановление после проверки.
+    fn judge(&mut self, now: Dt, net: bool, vpn: bool) {
+        let just_started = std::mem::take(&mut self.just_started);
+        if vpn || !self.running || self.busy() {
+            self.bad_streak = 0;
+            if vpn {
+                self.banners.remove(&SITES);
+            }
+            return;
+        }
+        if self.sites_ok() {
+            if self.notified && self.notify_on() {
+                self.notify(
+                    Notice::Info,
+                    t("Обход снова работает", "Bypass works again"),
+                    t("YouTube и Discord открываются", "YouTube and Discord open"),
+                );
+            }
+            if !self.tried.is_empty() {
+                self.log(format!("{}{}", t("Автовосстановление: заработало на стратегии ", "Auto-recovery: works with "), self.selected));
+            }
+            self.notified = false;
+            self.bad_streak = 0;
+            self.tried.clear();
+            self.banners.remove(&SITES);
+            return;
+        }
+        if !net {
+            self.bad_streak = 0; // нет интернета — стратегия не виновата
+            return;
+        }
+        let bad = self.broken().join(t(" и ", " and "));
+        if just_started {
+            self.banner(
+                SITES,
+                format!("{bad}{}", t(" не открывается после включения. Попробуйте другую стратегию", " doesn't open after turning on. Try another strategy")),
+                Some(BannerAction::Pick),
+                Tone::Warn,
+            );
+        }
+        self.bad_streak += 1;
+        // две проверки подряд — не случайность
+        if !self.notified && self.notify_on() && self.bad_streak >= 2 {
+            self.notified = true;
+            let what = if self.auto_fix() {
+                t("Пробую другие стратегии…", "Trying other strategies…")
+            } else {
+                t("Откройте программу и выберите другую стратегию", "Open the app and choose another strategy")
+            };
+            self.notify(Notice::Warning, format!("{bad}{}", t(" не открывается", " doesn't open")), what);
+        }
+        self.try_auto_fix(now);
+    }
+
+    /// Первая попытка — после пяти неудачных проверок, каждая следующая — после двух.
+    fn try_auto_fix(&mut self, now: Dt) {
+        let resting = self.gave_up.is_some_and(|at| (0.0..3600.0).contains(&now.since(at)));
+        if !self.auto_fix() || self.service && !self.autostart || resting || self.bad_streak < if self.tried.is_empty() { 5 } else { 2 } {
+            return;
+        }
+        if self.tried.is_empty() {
+            self.tried.push(self.selected.clone());
+        }
+        self.bad_streak = 0;
+        let next = self.menu_order().into_iter().map(|(s, _)| s).find(|s| !self.tried.contains(s));
+        if let Some(next) = next {
+            self.tried.push(next.clone());
+            self.log(format!("{}{next}", t("Автовосстановление: пробую ", "Auto-recovery: trying ")));
+            return self.switch_auto(&next);
+        }
+        self.gave_up = Some(now);
+        self.log(t(
+            "Автовосстановление: ни одна стратегия не помогла, следующая попытка через час",
+            "Auto-recovery: no strategy helped, next try in an hour",
+        ));
+        self.notify(
+            Notice::Error,
+            t("Автовосстановление не помогло", "Auto-recovery didn't help"),
+            t("Ни одна стратегия не заработала. Попробуйте диагностику.", "No strategy worked. Try diagnostics."),
+        );
+        let back = self.tried[0].clone();
+        self.tried.clear();
+        self.switch_auto(&back);
+    }
+
+    /// Сменить стратегию без человека: если новая не запустилась — вернуть прежнюю, чтобы не остаться без обхода.
+    fn switch_auto(&mut self, name: &str) {
+        let fail = OnFail::GoBack { back: self.selected.clone(), prev: self.prefs.get_or("PrevStrategy", "") };
+        self.select_with(name, fail);
+    }
+
+    /// Свой сервис не открывается две проверки подряд — уведомить; снова открылся — тоже.
+    fn own_alerts(&mut self, honest: bool) {
+        if !self.running || !honest || !self.notify_on() {
+            return self.own_bad.clear();
+        }
+        let ms = self.last.as_ref().map(|(_, s, _)| s.own.clone()).unwrap_or_default();
+        for ((name, url), ms) in self.own_services().into_iter().zip(ms) {
+            let n = self.own_bad.entry(url.clone()).or_default();
+            let before = std::mem::replace(n, if ms.is_some() { 0 } else { *n + 1 });
+            if ms.is_some() && before >= 2 {
+                self.notify(Notice::Info, name + t(" снова открывается", " opens again"), url);
+            } else if ms.is_none() && before == 1 {
+                self.log(format!("{}{name} ({url})", t("Свой сервис не открывается: ", "Own service doesn't open: ")));
+                self.notify(
+                    Notice::Warning,
+                    name + t(" не открывается", " doesn't open"),
+                    t("Попробуйте другую стратегию или добавьте сайт в «Мои домены»", "Try another strategy or add the site to My domains"),
+                );
+            }
+        }
+    }
+
+    /// Строка о VPN появляется, когда он включился, и убирается, когда выключился. В журнал — только при смене.
+    fn sync_vpn(&mut self, fake: Option<&str>) {
+        let known = self.prefs.flag("VpnFake", false);
+        match fake {
+            None => {
+                self.vpn = None;
+                self.banners.remove(&VPN);
+                if known {
+                    self.save("VpnFake", "0");
+                    self.log(t(
+                        "Проверки снова идут напрямую (VPN с подменой адресов выключен)",
+                        "Checks go directly again (the fake-address VPN is off)",
+                    ));
+                }
+            }
+            Some(_) if self.vpn.is_some() => {}
+            Some(fake) => {
+                self.vpn = Some(fake.into());
+                if !known {
+                    self.save("VpnFake", "1");
+                    self.log(format!("{}{fake})", t("Проверки идут через VPN (подмена адресов: ", "Checks go through a VPN (fake addresses: ")));
+                }
+                self.banner(
+                    VPN,
+                    t("Проверки идут через VPN — плашки могут быть неточными", "Checks go through a VPN — the cards may be inaccurate"),
+                    None,
+                    Tone::Warn,
+                );
+            }
+        }
+    }
+
+    /// Диагностика при запуске нашла проблему.
+    pub fn problem(&mut self, title: &str, detail: &str) {
+        let tail = if detail.is_empty() { String::new() } else { format!(" — {detail}") };
+        self.log(format!("{}{title}{tail}", t("Диагностика при запуске: ", "Startup diagnostics: ")));
+        self.banner(SYSTEM, format!("{}{title}", t("Найдена проблема: ", "Problem found: ")), Some(BannerAction::Diagnostics), Tone::Danger);
+    }
+
+    // ---------- строка-предупреждение ----------
+
+    fn banner(&mut self, priority: u8, text: impl Into<String>, action: Option<BannerAction>, tone: Tone) {
+        self.banners.insert(priority, Banner { text: text.into(), action, tone });
+    }
+
+    /// Самое важное предупреждение и сколько ещё ждёт.
+    pub fn top_banner(&self) -> Option<(&Banner, usize)> {
+        self.banners.values().next().map(|b| (b, self.banners.len() - 1))
+    }
+
+    pub fn close_banner(&mut self) {
+        self.banners.pop_first();
+    }
+
+    pub fn banner_action(&mut self, now: Dt) {
+        let Some(action) = self.top_banner().and_then(|(b, _)| b.action) else { return };
+        if self.busy() && action != BannerAction::Diagnostics {
+            return;
+        }
+        self.banners.pop_first();
+        match action {
+            BannerAction::StartService => self.start(OnFail::Show),
+            BannerAction::Pick => self.open_setup(now),
+            BannerAction::Diagnostics => self.out.push(Effect::ShowDiagnostics),
+            BannerAction::Update(target) => self.find_release(target, false),
+        }
+    }
+
+    // ---------- что показать ----------
+
+    fn sites_ok(&self) -> bool {
+        self.last.as_ref().is_some_and(|(_, s, _)| !s.ms.is_empty() && s.ms.iter().all(Option::is_some))
+    }
+
+    fn broken(&self) -> Vec<&'static str> {
+        [(Service::YouTube, "YouTube"), (Service::Discord, "Discord")]
+            .into_iter()
+            .filter(|(s, _)| self.site(*s).is_some_and(|r| r.iter().any(Option::is_none)))
+            .map(|(_, n)| n)
+            .collect()
+    }
+
+    fn site(&self, s: Service) -> Option<&[Option<u32>]> {
+        let (yt, dc) = self.last.as_ref()?.1.ms.split_at_checked(YOUTUBE)?;
+        Some(if s == Service::YouTube { yt } else { dc })
+    }
+
+    /// Доля открывшихся адресов и подпись «3/3 · 124 мс».
+    pub fn site_card(&self, s: Service) -> Option<(f32, String)> {
+        let r = self.site(s)?;
+        let ok = r.iter().flatten().count();
+        let tail = match average(r) {
+            Some(ms) => format!(" · {ms}{}", t(" мс", " ms")),
+            None => t(" · не открывается", " · unreachable").into(),
+        };
+        Some((ok as f32 / r.len() as f32, format!("{ok}/{}{tail}", r.len())))
+    }
+
+    /// Свои сервисы: имя, открывается ли, подпись.
+    pub fn own_cards(&self) -> Vec<(String, Option<bool>, String)> {
+        let ms = self.last.as_ref().map(|(_, s, _)| s.own.as_slice()).unwrap_or_default();
+        let card = |(i, (name, _)): (usize, (String, String))| match ms.get(i) {
+            None => (name, None, String::new()),
+            Some(Some(ms)) => (name, Some(true), format!("{ms}{}", t(" мс", " ms"))),
+            Some(None) => (name, Some(false), t("не открывается", "unreachable").into()),
+        };
+        self.own_services().into_iter().enumerate().map(card).collect()
+    }
+
+    /// Какие адреса открылись и когда была проверка.
+    pub fn site_details(&self) -> Vec<(String, Option<u32>)> {
+        let Some((_, s, urls)) = &self.last else { return Vec::new() };
+        let name = |u: &str| {
+            let host = host_of(u);
+            if host.contains("---sn-") { format!("{}{host}", t("сервер видео ", "video server ")) } else { host.into() }
+        };
+        urls.iter().map(|u| name(u)).zip(s.ms.iter().copied()).collect()
+    }
+
+    pub fn checked_at(&self) -> Option<Dt> {
+        self.last.as_ref().map(|(at, ..)| *at)
+    }
+
+    pub fn headline(&self) -> Headline {
+        let h = |title: &str, sub: &str, tone| Headline { title: title.into(), sub: sub.into(), tone };
+        if let Some(op) = &self.op {
+            let text = match op {
+                Op::Start { text, .. } => text,
+                Op::Stop => STOPPING.get(),
+                Op::Pick(p) => return Self::pick_headline(p),
+                Op::Job(j) => Self::job_headline(j),
+            };
+            return h(text, &self.selected, Tone::Muted);
+        }
+        if self.busy() {
+            return h(t("Подбор закончен", "Strategy test finished"), t("выберите стратегию", "choose a strategy"), Tone::Accent);
+        }
+        if !self.running {
+            if self.service {
+                return h(
+                    t("Служба остановлена", "Service stopped"),
+                    t("нажмите кнопку, чтобы перезапустить", "click the button to restart"),
+                    Tone::Warn,
+                );
+            }
+            if let Some(until) = self.paused_until() {
+                return h(
+                    &format!("{}{}", t("Пауза до ", "Paused until "), clock(until)),
+                    t("обход включится сам; кнопка — включить сейчас", "the bypass turns on by itself; the button turns it on now"),
+                    Tone::Warn,
+                );
+            }
+            return h(t("Обход выключен", "Bypass is off"), t("нажмите кнопку, чтобы включить", "click the button to turn it on"), Tone::Plain);
+        }
+        let on = t("Обход включён", "Bypass is on");
+        let tail = if self.service { t(" · служба", " · service") } else { "" };
+        let Some((_, sites, _)) = &self.last else {
+            return h(on, t("проверяю YouTube и Discord…", "checking YouTube and Discord…"), Tone::Accent);
+        };
+        if !sites.net {
+            return h(
+                t("Нет интернета", "No internet"),
+                t("не открывается ни один сайт — проверьте подключение", "no site opens — check your connection"),
+                Tone::Warn,
+            );
+        }
+        if self.vpn.is_some() {
+            return h(
+                on,
+                t("проверки идут через VPN и не показывают, работает ли обход", "checks go through a VPN and don't show whether the bypass works"),
+                Tone::Accent,
+            );
+        }
+        if self.sites_ok() {
+            let sub = format!("{}{tail}", t("YouTube и Discord открываются", "YouTube and Discord open"));
+            return h(t("Обход работает", "Bypass works"), &sub, Tone::Good);
+        }
+        let bad = self.broken();
+        // неисправные не открываются совсем
+        let dead = [Service::YouTube, Service::Discord].into_iter().filter_map(|s| self.site(s)).all(|r| {
+            let ok = r.iter().flatten().count();
+            ok == 0 || ok == r.len()
+        });
+        let what = match (dead, bad.len()) {
+            (true, 2) => t(" не открываются", " don't open"),
+            (true, _) => t(" не открывается", " doesn't open"),
+            (false, 2) => t(" работают с перебоями", " are unstable"),
+            (false, _) => t(" работает с перебоями", " is unstable"),
+        };
+        let advice = if self.simple() {
+            t(
+                "выключите и снова включите обход; если не помогло — попросите помочь с настройкой",
+                "turn the bypass off and on again; if that doesn't help, ask for help with the setup",
+            )
+        } else {
+            t("смените стратегию стрелками или нажмите «Подобрать»", "switch the strategy with the arrows or press “Find”")
+        };
+        h(&(bad.join(t(" и ", " and ")) + what), advice, Tone::Warn)
+    }
+
+    pub fn tray_state(&self) -> TrayState {
+        match (self.busy(), self.running) {
+            (true, _) => TrayState::Busy,
+            (_, false) => TrayState::Off,
+            _ if self.trouble() => TrayState::Bad,
+            _ => TrayState::On,
+        }
+    }
+
+    fn trouble(&self) -> bool {
+        self.running && self.vpn.is_none() && !self.sites_ok() && self.last.as_ref().is_some_and(|(_, s, _)| s.net)
+    }
+
+    /// Подсказка значка: состояние, стратегия и сайты.
+    pub fn tray_tip(&self) -> String {
+        if !self.running {
+            return t("Zapret — выключено", "Zapret — off").into();
+        }
+        let state = if self.trouble() { t("сбой", "problem") } else { t("работает", "working") };
+        let mut s = format!("Zapret — {state}\n{}", self.active.as_ref().unwrap_or(&self.selected));
+        if let (Some(yt), Some(dc)) = (self.site(Service::YouTube), self.site(Service::Discord)) {
+            let ok = |r: &[Option<u32>]| r.iter().flatten().count();
+            s += &format!("\nYouTube {}/{} · Discord {}/{}", ok(yt), yt.len(), ok(dc), dc.len());
+        }
+        s
+    }
+
+    /// Итог за сегодня: «YouTube 98%  ·  Discord 100%  ·  без сбоев».
+    pub fn today(&mut self, now: Dt) -> (Vec<Rec>, Option<String>) {
+        let from = now.date();
+        let recs = self.stats.load(from);
+        let text = summary(&recs, from, from.add_days(1), now, "  ·  ").map(|(s, _)| s);
+        (recs, text)
+    }
+
+    // ---------- плитки ----------
+
+    pub fn tiles(&self) -> Vec<Tile> {
+        let mut all: Vec<Tile> = Vec::new();
+        if self.simple() {
+            return all; // плиток нет — всё в настройках
+        }
+        for tile in self.prefs.get_or("Tiles", DEFAULT_TILES).split(',').filter_map(|k| Tile::from_key(k.trim())) {
+            if !all.contains(&tile) && (tile != Tile::Ws || self.z.has_ws()) {
+                all.push(tile);
+            }
+        }
+        all
+    }
+
+    pub fn tile_on(&self, tile: Tile) -> bool {
+        match tile {
+            Tile::Autostart => self.autostart,
+            Tile::Watchdog => self.watchdog(),
+            Tile::CloseToTray => self.close_to_tray(),
+            Tile::GuiStart => self.gui_start(),
+            Tile::Ws | Tile::Game | Tile::Ipset => false,
+        }
+    }
+
+    /// Варианты плитки и какой выбран; у переключателей их нет.
+    pub fn choices(&self, tile: Tile) -> Vec<(String, bool)> {
+        match tile {
+            Tile::Game => GameMode::ALL.iter().map(|m| (game_label(*m).into(), self.z.game().mode == *m)).collect(),
+            Tile::Ipset => IPSETS.iter().map(|m| (ipset_label(*m).into(), self.z.ipset_mode() == *m)).collect(),
+            Tile::Ws => {
+                let cur = self.z.ws_mode();
+                self.z.ws_modes().into_iter().map(|m| (ws_label(&m.name), m.name == cur)).collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    pub fn flip(&mut self, tile: Tile) {
+        match tile {
+            Tile::Autostart => {
+                if self.busy() {
+                    return;
+                }
+                self.autostart = !self.autostart;
+                let on = self.autostart;
+                self.save("Autostart", if on { "1" } else { "0" });
+                self.log(if on {
+                    t("Автозапуск обхода с Windows включён", "Start with Windows on")
+                } else {
+                    t("Автозапуск обхода с Windows выключен", "Start with Windows off")
+                });
+                if self.is_active() {
+                    self.start(OnFail::Show);
+                } else if on {
+                    self.say(t("Включите обход — он будет запускаться вместе с Windows", "Turn the bypass on — it will start with Windows"), false);
+                } else {
+                    self.say(t("Автозапуск выключен", "Autostart disabled"), false);
+                }
+            }
+            Tile::Watchdog => {
+                let on = !self.watchdog();
+                self.save("Watchdog", if on { "1" } else { "0" });
+                self.log(if on { t("Сторож включён", "Watchdog on") } else { t("Сторож выключен", "Watchdog off") });
+            }
+            Tile::CloseToTray => {
+                let on = !self.close_to_tray();
+                self.save("CloseToTray", if on { "1" } else { "0" });
+            }
+            Tile::GuiStart => self.set_task(Task::Logon, !self.gui_start),
+            Tile::Ws | Tile::Game | Tile::Ipset => {}
+        }
+    }
+
+    /// Выбран вариант с этим номером из `choices`.
+    pub fn choose(&mut self, tile: Tile, i: usize) {
+        if self.busy() || self.choices(tile).get(i).is_none_or(|(_, on)| *on) {
+            return;
+        }
+        let done = match tile {
+            Tile::Game => {
+                let mut g = self.z.game();
+                g.mode = GameMode::ALL[i];
+                let r = self.z.set_game(&g).map_err(|e| e.to_string());
+                r.map(|()| format!("{}{}", t("Игровой фильтр: ", "Game filter: "), game_label(g.mode)))
+            }
+            Tile::Ipset => self.z.set_ipset(IPSETS[i]).map(|()| format!("IPSet: {}", ipset_label(IPSETS[i]))),
+            Tile::Ws => {
+                let name = self.z.ws_modes()[i].name.clone();
+                self.z.set_ws_mode(&name).map(|()| format!("YouTube WS: {}", ws_label(&name))).map_err(|e| e.to_string())
+            }
+            _ => return,
+        };
+        match done {
+            Ok(text) => {
+                self.log(text);
+                if self.is_active() {
+                    self.start(OnFail::Show);
+                }
+            }
+            Err(e) => self.say(e, true),
+        }
+    }
+}
+
+const DEFAULT_TILES: &str = "auto,watch,game,ipset";
+
+const IPSETS: [Ipset; 3] = [Ipset::Loaded, Ipset::None, Ipset::Any];
+
+#[derive(Clone, Copy, Debug)]
+pub struct Text(pub &'static str, pub &'static str);
+impl Text {
+    pub fn get(&self) -> &'static str {
+        t(self.0, self.1)
+    }
+}
+const STOPPING: Text = Text("Остановка…", "Stopping…");
+
+fn game_label(m: GameMode) -> &'static str {
+    match m {
+        GameMode::Disabled => t("Выкл", "Off"),
+        GameMode::All => "TCP + UDP",
+        GameMode::Tcp => "TCP",
+        GameMode::Udp => "UDP",
+    }
+}
+
+fn ipset_label(m: Ipset) -> &'static str {
+    match m {
+        Ipset::Loaded => t("По списку", "List"),
+        Ipset::None => t("Выкл", "Off"),
+        Ipset::Any => t("Все IP", "Any IP"),
+    }
+}
+
+fn ws_label(name: &str) -> String {
+    match name {
+        "disabled" => t("Выкл", "Off").into(),
+        WS_DEFAULT => format!("{WS_DEFAULT}{}", t(" — обычный", " — default")),
+        _ => name.into(),
+    }
+}
+
+fn split(s: &str, by: char) -> Vec<String> {
+    s.split(by).filter(|p| !p.is_empty()).map(str::to_string).collect()
+}
+
+fn clock(at: Dt) -> String {
+    format!("{:02}:{:02}", at.hour(), at.minute())
+}
+
+fn average(r: &[Option<u32>]) -> Option<u32> {
+    let ok: Vec<u32> = r.iter().flatten().copied().collect();
+    (!ok.is_empty()).then(|| ok.iter().sum::<u32>() / ok.len() as u32)
+}
+
+/// Сколько работали YouTube и Discord и сколько было сбоев; None — судить не по чему.
+fn summary(recs: &[Rec], from: Dt, to: Dt, now: Dt, sep: &str) -> Option<(String, usize)> {
+    let v = View { recs, from, to, now };
+    let (yt, dc) = (v.up_pct(Service::YouTube), v.up_pct(Service::Discord));
+    if yt.is_none() && dc.is_none() {
+        return None;
+    }
+    // 99,6 % — это ещё не 100: сбой был
+    let pct = |p: Option<f64>| p.map_or("—".into(), |p| format!("{}%", if p > 99.0 && p < 100.0 { 99.0 } else { p.round() }));
+    let n = v.outages(Service::YouTube).len() + v.outages(Service::Discord).len();
+    let out = if n == 0 { t("без сбоев", "no outages").into() } else { format!("{}{n}", t("сбоев: ", "outages: ")) };
+    Some((format!("YouTube {}{sep}Discord {}{sep}{out}", pct(yt), pct(dc)), n))
+}

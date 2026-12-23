@@ -1,0 +1,216 @@
+//! Вместо `bypass` в сборке для показа (`--features demo`): ничего не запускает и в сеть не ходит.
+//! Стратегии с «ALT2» не открывают YouTube, с «ALT3» — не запускаются.
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+use zcore::control::{Job, JobDone, PickCheck, Seen, Sites, Target};
+use zcore::diag::{Fix, Item, Level};
+use zcore::flow_test::{self, Bypass, Event, Mode, Outcome, pick_with};
+use zcore::pick::PickResult;
+use zcore::task::Task;
+use zcore::update::{self, Release, Sum, Updated};
+use zcore::zapret::Zapret;
+
+static ON: Mutex<Option<(String, bool)>> = Mutex::new(None);
+
+pub fn seen(_: &[String]) -> Seen {
+    match &*ON.lock().unwrap() {
+        Some((s, service)) => Seen { pids: vec![1], service: *service, service_strategy: service.then(|| s.clone()), program: None },
+        None => Seen::default(),
+    }
+}
+
+pub fn start(_: &Zapret, strategy: &str, service: bool) -> Result<Option<u32>, String> {
+    std::thread::sleep(Duration::from_millis(900));
+    if strategy.contains("ALT3") {
+        *ON.lock().unwrap() = None;
+        return Err("winws2 закрылся сразу после запуска.\n\nПоказательная ошибка: так выглядит длинное объяснение, почему обход не включился и что с этим делать.".into());
+    }
+    *ON.lock().unwrap() = Some((strategy.into(), service));
+    Ok((!service).then_some(1))
+}
+
+pub fn stop() {
+    std::thread::sleep(Duration::from_millis(300));
+    *ON.lock().unwrap() = None;
+}
+
+pub fn check(own: &[String], _: impl FnOnce(&str) + Send + 'static) -> Sites {
+    std::thread::sleep(Duration::from_millis(500));
+    let on = ON.lock().unwrap().clone();
+    let yt = on.as_ref().is_some_and(|(s, _)| !s.contains("ALT2"));
+    let r = |ok: bool, ms| ok.then_some(ms);
+    let ms = vec![r(yt, 124), r(true, 96), r(yt, 141), r(on.is_some(), 88), r(on.is_some(), 102), r(on.is_some(), 79)];
+    Sites { ms, fails: String::new(), net: true, fake: None, own: own.iter().map(|_| Some(210)).collect() }
+}
+
+pub fn first_problem(_: &Zapret, _: &std::path::Path, _: &str) -> Option<(String, String)> {
+    None
+}
+
+pub fn pick_check() -> PickCheck {
+    std::thread::sleep(Duration::from_millis(700));
+    PickCheck { curl: true, tun: Some("Показательный VPN".into()), fake: None }
+}
+
+pub fn pick(_: &Zapret, list: &[String], mode: Mode, _: bool, cancelled: flow_test::Cancel, on: &mut dyn FnMut(Event)) -> Outcome {
+    let mut start = |s: &str| {
+        *ON.lock().unwrap() = Some((s.into(), false));
+        if s.contains("ALT3") { Err("показательная ошибка".into()) } else { Ok(()) }
+    };
+    let mut stop = || *ON.lock().unwrap() = None;
+    let bypass = Bypass { start: &mut start, stop: &mut stop, retry: Duration::ZERO };
+    pick_with(list, mode, bypass, cancelled, on, |name| {
+        std::thread::sleep(Duration::from_millis(350));
+        let bad = (name.len() as i32 * 7 + name.bytes().last().map_or(0, i32::from)) % 5;
+        PickResult {
+            name: name.into(), mode: mode.name().into(), ok: 36 - bad * 4, err: bad * 3, unsup: bad, total: 36,
+            ping_ok: 16, blocked: bad, speed_kbps: 900.0 + f64::from(bad) * 400.0, ..Default::default()
+        }
+    })
+}
+
+pub fn diagnose(_: &Zapret, _: &std::path::Path, _: &str) -> Vec<Item> {
+    std::thread::sleep(Duration::from_millis(600));
+    let item = |level, title: &str, detail: &str, fix| Item { level, title: title.into(), detail: detail.into(), fix };
+    let mut v = vec![
+        item(Level::Warn, "Часы спешат на 5 минут", "Из-за этого сайты могут не открываться: их сертификаты проверяются по времени компьютера.", Some(Fix::TimeSettings)),
+        item(Level::Ok, "Системный прокси выключен", "", None),
+        item(Level::Ok, "Метки времени TCP включены", "", None),
+    ];
+    if !FIXED.load(Ordering::Relaxed) {
+        let long = "Запись есть у: показательная группа. Служба zapret запускается из этой папки от имени SYSTEM, поэтому вредоносная программа могла бы \
+                    подменить winws или его скрипты. «Защитить» оставит запись только администраторам, как в Program Files.";
+        v.insert(0, item(Level::Bad, "Папку zapret могут менять программы без прав администратора", long, Some(Fix::ProtectFolder)));
+    }
+    v
+}
+
+static FIXED: AtomicBool = AtomicBool::new(false);
+
+/// Ничего не меняет в системе: ProtectFolder «помогает», остальное — нет.
+pub fn fix(f: &Fix, _: &Zapret) -> Result<(), String> {
+    std::thread::sleep(Duration::from_millis(500));
+    if *f != Fix::ProtectFolder {
+        return Err("Показательная ошибка исправления".into());
+    }
+    FIXED.store(true, Ordering::Relaxed);
+    Ok(())
+}
+
+pub fn speed() -> Option<f64> {
+    std::thread::sleep(Duration::from_millis(500));
+    Some(5321.0)
+}
+
+pub fn clear_discord() -> usize {
+    1
+}
+
+/// Сайты с «block» в названии «не открываются».
+pub fn probe_site(url: &str) -> Option<u32> {
+    std::thread::sleep(Duration::from_millis(400));
+    (!url.contains("block")).then_some(137)
+}
+
+pub fn fetch_ipset() -> Result<String, String> {
+    std::thread::sleep(Duration::from_millis(600));
+    Ok("1.2.3.0/24\n5.6.7.8\n".into())
+}
+
+static TASKS: Mutex<Vec<&str>> = Mutex::new(Vec::new());
+
+/// Планировщик Windows не трогает: задачи только «запоминаются».
+pub fn set_task(task: &Task, on: bool) -> Result<(), String> {
+    let mut all = TASKS.lock().unwrap();
+    all.retain(|t| *t != task.name());
+    if on {
+        all.push(task.name());
+    }
+    Ok(())
+}
+
+pub fn task_exists(task: &Task) -> bool {
+    TASKS.lock().unwrap().contains(&task.name())
+}
+
+// ---------- обновления и обслуживание: ничего не скачивается и не меняется ----------
+
+fn fake_release() -> Release {
+    Release { version: "9.9.9".into(), url: String::new(), sum: Sum::None }
+}
+
+pub fn check_updates() -> (Option<String>, Option<Release>) {
+    std::thread::sleep(Duration::from_millis(500));
+    (Some("9.9.9".into()), None)
+}
+
+pub fn find_release(_: Target) -> Result<Release, String> {
+    std::thread::sleep(Duration::from_millis(400));
+    Ok(fake_release())
+}
+
+pub fn job(_: &Zapret, job: Job, _: update::Cancel) -> JobDone {
+    std::thread::sleep(Duration::from_millis(1500));
+    let failed = |e: &str| JobDone { zapret: Updated { error: Some(e.into()), ..Default::default() }, no_sum: false };
+    match job {
+        Job::App(_) => failed("В показе программа не обновляется."),
+        Job::Zapret(_, on) => {
+            let started = on.map(|(name, service)| {
+                *ON.lock().unwrap() = Some((name.clone(), service));
+                (name, Some(1))
+            });
+            JobDone { zapret: Updated { error: None, moved: vec!["моя старая".into()], started }, no_sum: false }
+        }
+        Job::Restore(blind) => JobDone { no_sum: !blind, ..Default::default() },
+        Job::Remove => {
+            *ON.lock().unwrap() = None;
+            JobDone::default()
+        }
+    }
+}
+
+pub fn prev_version() -> Option<String> {
+    Some("3.2.5".into())
+}
+
+pub fn network() -> Option<(String, String)> {
+    Some(("wifi:Demo".into(), "Wi-Fi «Demo»".into()))
+}
+
+pub fn rollback() -> Result<(), String> {
+    Err("В показе программа не меняется.".into())
+}
+
+pub fn app_notes() -> Option<String> {
+    Some("## Новое\n- **Показательный** пункт\n- Второй пункт\n---\nEnglish".into())
+}
+
+pub fn shortcuts() -> Result<(), String> {
+    Ok(())
+}
+
+pub fn recycle(_: &Path) -> bool {
+    true
+}
+
+/// Вместо скачивания кладёт пустышку: по ней программа узнаёт папку zapret.
+pub fn install(dir: &Path, blind: bool) -> Result<bool, String> {
+    std::thread::sleep(Duration::from_millis(1500));
+    if !blind {
+        return Ok(true);
+    }
+    let e = |e: std::io::Error| e.to_string();
+    std::fs::create_dir_all(dir.join("bin")).map_err(e)?;
+    std::fs::write(dir.join("service.bat"), "set \"LOCAL_VERSION=9.9.9\"\r\n").map_err(e)?;
+    Ok(false)
+}
+
+pub fn protect(_: &Path) -> Result<(), String> {
+    Ok(())
+}
+
+pub fn move_app(_: &Path) -> Result<Option<PathBuf>, String> {
+    Err("в показе программа не переезжает".into())
+}

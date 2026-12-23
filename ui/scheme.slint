@@ -1,0 +1,115 @@
+// Редактор цветов: всё окно сразу перекрашивается, но сохраняется только по кнопке.
+import { Theme, Label, L } from "theme.slint";
+import { Pill, TextField, Modal } from "widgets.slint";
+
+export struct Preset { name: string, colors: [color] }
+
+export global Scheme {
+    in property <bool> open;
+    // фон, карточки, текст, акцент
+    in property <[color]> colors;
+    in property <[string]> codes;
+    in property <[Preset]> presets;
+    // цвета сменились не ползунками: их места надо поставить заново
+    in property <int> rev;
+    callback change(int, color);
+    callback code(int, string) -> bool;
+    callback preset(int);
+    callback save();
+    callback cancel();
+}
+
+component Slider inherits Rectangle {
+    in property <float> value;
+    in property <brush> track;
+    callback moved(float);
+    height: 24px;
+    Rectangle { height: 12px; border-radius: 6px; background: root.track; border-width: 1px; border-color: Theme.line; }
+    Rectangle {
+        x: root.value * (parent.width - self.width); width: 20px; height: 20px; border-radius: 10px;
+        background: white; border-width: 2px; border-color: #00000080;
+    }
+    t := TouchArea {
+        mouse-cursor: pointer;
+        moved => { if self.pressed { root.moved(clamp((self.mouse-x - 10px) / (self.width - 20px), 0, 1)); } }
+        pointer-event(e) => { if e.kind == PointerEventKind.down { root.moved(clamp((self.mouse-x - 10px) / (self.width - 20px), 0, 1)); } }
+    }
+}
+
+export component SchemeBox inherits Modal {
+    property <int> at: 3;
+    property <float> h;
+    property <float> s;
+    property <float> v;
+    property <int> rev: Scheme.rev;
+    function load() { h = Scheme.colors[at].to-hsv().hue; s = Scheme.colors[at].to-hsv().saturation; v = Scheme.colors[at].to-hsv().value; hex.text = Scheme.codes[at]; }
+    function send() { Scheme.change(at, hsv(h, s, v)); hex.text = Scheme.codes[at]; }
+    changed rev => { root.load(); }
+    // под окном видно, как меняется программа
+    background: #00000040;
+    wide: 540px; tall: box.preferred-height;
+    init => { root.load(); }
+    cancel => { Scheme.cancel(); }
+    accept-it => { Scheme.save(); }
+    box := VerticalLayout {
+        padding: 24px; spacing: 14px;
+        Label { text: L.t("Редактор цветов", "Color editor"); font-size: 18px; font-weight: 600; height: 26px; }
+        Label { text: L.t("Окно перекрашивается сразу. Если текст станет плохо виден, программа сама поправит оттенок.", "The window is recolored at once. If text becomes hard to read, the app adjusts the shade."); font-size: 13px; color: Theme.muted; wrap: word-wrap; }
+        HorizontalLayout {
+            spacing: 8px;
+            for p[i] in Scheme.presets : Rectangle {
+                horizontal-stretch: 1; preferred-width: 1px; height: 62px; border-radius: 8px;
+                background: pt.has-hover ? Theme.knob : Theme.hover;
+                animate background { duration: Theme.quick; }
+                pt := TouchArea { mouse-cursor: pointer; clicked => { Scheme.preset(i); } }
+                Rectangle {
+                    y: 9px; width: parent.width - 18px; height: 22px; border-radius: 6px; background: p.colors[0]; border-width: 1px; border-color: Theme.line;
+                    Rectangle { x: 5px; width: 12px; height: 12px; border-radius: 4px; background: p.colors[1]; }
+                    Rectangle { x: parent.width - 17px; width: 12px; height: 12px; border-radius: 6px; background: p.colors[3]; }
+                }
+                Label { y: 36px; height: 18px; width: parent.width - 6px; horizontal-alignment: center; text: p.name; font-size: 12px; }
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            for name[i] in [L.t("Фон", "Window"), L.t("Карточки", "Cards"), L.t("Текст", "Text"), L.t("Акцент", "Accent")] : Rectangle {
+                horizontal-stretch: 1; preferred-width: 1px; height: 44px; border-radius: 8px;
+                background: root.at == i ? Theme.accent-deep : ct.has-hover ? Theme.hover : Theme.bg;
+                border-width: 1px; border-color: root.at == i ? Theme.accent : Theme.line;
+                animate background { duration: Theme.quick; }
+                ct := TouchArea { mouse-cursor: pointer; clicked => { root.at = i; root.load(); } }
+                Rectangle { x: parent.width < 110px ? 6px : 10px; width: parent.width < 110px ? 16px : 20px; height: self.width; border-radius: 5px; background: Scheme.colors[i]; border-width: 1px; border-color: Theme.dim; }
+                Label { x: parent.width < 110px ? 27px : 38px; width: parent.width - self.x - 2px; text: name; font-size: 13px; }
+            }
+        }
+        for row in 3 : HorizontalLayout {
+            spacing: 12px;
+            Label { width: 110px; text: [L.t("Оттенок", "Hue"), L.t("Насыщенность", "Saturation"), L.t("Яркость", "Brightness")][row]; font-size: 13px; color: Theme.muted; }
+            Slider {
+                horizontal-stretch: 1;
+                value: row == 0 ? root.h / 360 : row == 1 ? root.s : root.v;
+                track: row == 0
+                    ? @linear-gradient(90deg, #f00 0%, #ff0 17%, #0f0 33%, #0ff 50%, #00f 67%, #f0f 83%, #f00 100%)
+                    : row == 1 ? @linear-gradient(90deg, hsv(root.h, 0, max(0.3, root.v)) 0%, hsv(root.h, 1, max(0.3, root.v)) 100%)
+                    : @linear-gradient(90deg, black 0%, hsv(root.h, root.s, 1) 100%);
+                moved(x) => { if row == 0 { root.h = min(359.9, x * 360); } else if row == 1 { root.s = x; } else { root.v = x; } root.send(); }
+            }
+        }
+        HorizontalLayout {
+            spacing: 12px;
+            Label { width: 110px; text: L.t("Код цвета", "Color code"); font-size: 13px; color: Theme.muted; }
+            hex := TextField {
+                width: 130px;
+                edited(t) => { if Scheme.code(root.at, t) { root.h = Scheme.colors[root.at].to-hsv().hue; root.s = Scheme.colors[root.at].to-hsv().saturation; root.v = Scheme.colors[root.at].to-hsv().value; } }
+                accepted => { Scheme.save(); }
+                escaped => { Scheme.cancel(); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        HorizontalLayout {
+            spacing: 8px; alignment: end;
+            Pill { text: L.t("Отмена", "Cancel"); quiet: true; clicked => { Scheme.cancel(); } }
+            Pill { text: L.t("Сохранить", "Save"); clicked => { Scheme.save(); } }
+        }
+    }
+}

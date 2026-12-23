@@ -1,0 +1,53 @@
+// Цвета приходят из программы (src/core/theme.rs) — здесь только имена.
+export global Theme {
+    in property <color> bg;
+    in property <color> surface;
+    in property <color> hover;
+    in property <color> line;
+    in property <color> knob;
+    in property <color> text;
+    in property <color> muted;
+    in property <color> dim;
+    in property <color> accent;
+    in property <color> accent-deep;
+    in property <color> on-accent;
+    in property <color> knob-on;
+    in property <color> knob-off;
+    in property <color> good;
+    in property <color> warn;
+    in property <color> danger;
+    // «Без анимаций»: всё переключается сразу
+    in property <bool> still;
+    // плавная подсветка при наведении
+    out property <duration> quick: still ? 0ms : 140ms;
+    out property <bool> light: bg.to-hsv().value > 0.5;
+    out property <color> shadow: light ? #1b254014 : #00000038;
+}
+
+// Язык: русский или английский.
+export global L {
+    in property <bool> en;
+    public pure function t(ru: string, english: string) -> string { en ? english : ru }
+}
+
+export component Label inherits Text {
+    color: Theme.text;
+    font-size: 14px;
+    vertical-alignment: center;
+    overflow: elide;
+}
+
+export component Card inherits Rectangle {
+    background: Theme.surface;
+    border-radius: 12px;
+    drop-shadow-blur: 10px; drop-shadow-offset-y: 2px; drop-shadow-color: Theme.shadow;
+}
+
+// Контурный значок 24×24 — те же линии, что в Icons.cs.
+export component Icon inherits Path {
+    viewbox-width: 24;
+    viewbox-height: 24;
+    stroke-width: 1.8px;
+    stroke: Theme.muted;
+    fill: transparent;
+}

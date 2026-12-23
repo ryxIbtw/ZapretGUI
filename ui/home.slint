@@ -1,0 +1,321 @@
+import { Theme, Label, Card, Icon, L } from "theme.slint";
+import { Press, IconButton, Pill, Modal, Switch, Menu, Choice } from "widgets.slint";
+import { Bar, Stats } from "stats.slint";
+
+export struct Site { name: string, text: string, tone: int }
+export struct HomeTile { name: string, hint: string, on: bool, value: string, choices: [Choice] }
+export struct Event { time: string, text: string }
+
+export global Home {
+    in property <string> title;
+    in property <string> subtitle;
+    in property <int> title-tone;
+    in property <bool> on;
+    in property <bool> busy;
+    in property <bool> checking;
+    // доля сделанного; меньше нуля — подбор не идёт
+    in property <float> progress: -1;
+    in property <string> strategy;
+    in property <string> version;
+    in property <bool> new-version;
+    in property <[Choice]> strategies;
+    in property <[Site]> sites;
+    in property <[Site]> own;
+    in property <[Site]> details;
+    in property <string> checked-at;
+    in property <string> banner;
+    in property <string> banner-button;
+    in property <int> banner-tone;
+    in property <[HomeTile]> tiles;
+    in property <[Bar]> today;
+    in property <string> today-text;
+    in property <[Event]> events;
+    in-out property <string> hint;
+    in property <bool> hint-error;
+    in property <string> error-title;
+    in-out property <string> error-text;
+    callback power();
+    callback step(int);
+    callback check();
+    callback choose-strategy(int);
+    callback flip(int);
+    callback choose(int, int);
+    callback close-banner();
+    callback banner-action();
+    callback pick();
+    callback stop-pick();
+    callback flip-theme();
+    callback press-version();
+    // только большая кнопка
+    in property <bool> simple;
+    in property <[int]> actions;
+    // профили обхода — в шапке окна
+    in property <string> profile;
+    in property <[Choice]> profiles;
+    callback choose-profile(int);
+    in property <[Choice]> pause-choices;
+    callback pause(int);
+    // 0 обычный, 1 приглушённый, 2 акцент, 3 хорошо, 4 внимание, 5 плохо
+    public pure function tone(k: int) -> color {
+        k == 1 ? Theme.muted : k == 2 ? Theme.accent : k == 3 ? Theme.good : k == 4 ? Theme.warn : k == 5 ? Theme.danger : Theme.text
+    }
+}
+
+export component Power inherits Rectangle {
+    callback clicked <=> touch.clicked;
+    in property <length> size: 78px;
+    in property <bool> keys;
+    width: size; height: size; border-radius: size / 2;
+    background: Home.on ? Theme.accent : Theme.knob;
+    border-width: touch.has-hover && !Home.busy ? 3px : 0px;
+    border-color: Home.on ? Theme.accent-deep : Theme.dim;
+    touch := TouchArea { enabled: !Home.busy; mouse-cursor: Home.busy ? default : pointer; }
+    // с клавиатуры: Tab, потом Enter или пробел
+    if root.keys : keyboard := FocusScope {
+        focus-on-click: false;
+        key-pressed(e) => {
+            if !Home.busy && (e.text == Key.Return || e.text == Key.Space) { root.clicked(); return accept; }
+            reject
+        }
+        if keyboard.has-focus : Rectangle { x: -5px; y: -5px; width: parent.width + 10px; height: parent.height + 10px; border-radius: self.width / 2; border-width: 2px; border-color: Theme.accent; }
+    }
+    if !Home.busy : Icon {
+        width: root.size * 0.436; height: root.size * 0.436;
+        commands: "M12 3v8 M6.3 6.8a8 8 0 1 0 11.4 0";
+        stroke: Home.on ? Theme.on-accent : Theme.text; stroke-width: root.size * 0.028;
+    }
+    if Home.busy : Rectangle {
+        property <int> step: Theme.still ? 0 : mod(floor(animation-tick() / 110ms), 8);
+        property <length> dot: root.size * 0.077;
+        for i in 8 : Rectangle {
+            x: parent.width / 2 + root.size * 0.205 * cos(i * 45deg) - dot / 2;
+            y: parent.height / 2 + root.size * 0.205 * sin(i * 45deg) - dot / 2;
+            width: dot; height: dot; border-radius: dot / 2;
+            background: Home.on ? Theme.on-accent : Theme.text;
+            opacity: 1 - mod(step - i + 8, 8) * 0.12;
+        }
+    }
+}
+
+export component SiteCard inherits Press {
+    in property <Site> site;
+    height: 66px;
+    Rectangle { x: 16px; width: 9px; height: 9px; border-radius: 4.5px; background: Home.checking && site.text == "" ? Theme.dim : Home.tone(site.tone); }
+    VerticalLayout {
+        x: 38px; width: parent.width - 48px; padding-top: 11px; padding-bottom: 11px;
+        Label { text: site.name; font-weight: 600; }
+        Label { text: Home.checking ? L.t("проверяю…", "checking…") : site.text == "" ? L.t("не проверено", "not checked") : site.text; font-size: 13px; color: Theme.muted; }
+    }
+}
+
+component TileCard inherits Press {
+    in property <HomeTile> tile;
+    in property <int> index;
+    property <bool> choice: tile.choices.length > 0;
+    height: 66px;
+    clicked => { if choice { menu.show(); } else { Home.flip(index); } }
+    VerticalLayout {
+        x: 16px; width: parent.width - (choice ? 150px : 76px); padding-top: 11px; padding-bottom: 11px;
+        Label { text: tile.name; font-weight: 600; }
+        Label { text: tile.hint; font-size: 13px; color: Theme.muted; }
+    }
+    if !choice : Switch { x: parent.width - 60px; on: tile.on; }
+    if choice : Label { x: parent.width - 134px; width: 100px; horizontal-alignment: right; text: tile.value; color: Theme.muted; }
+    if choice : Icon { x: parent.width - 28px; width: 14px; height: 14px; commands: "M6 9l6 6 6-6"; }
+    menu := Menu { x: root.width - self.width; y: root.height + 4px; width: min(230px, root.width); choices: tile.choices; picked(n) => { Home.choose(index, n); } }
+}
+
+component BannerLine inherits Rectangle {
+    height: 50px; border-radius: 12px;
+    background: Home.tone(Home.banner-tone).mix(Theme.bg, 0.12);
+    border-width: 1px; border-color: Home.tone(Home.banner-tone).mix(Theme.bg, 0.35);
+    HorizontalLayout {
+        padding-left: 14px; padding-right: 6px; spacing: 8px;
+        Label { text: Home.banner; horizontal-stretch: 1; }
+        if Home.banner-button != "" : VerticalLayout { alignment: center; Pill { text: Home.banner-button; clicked => { Home.banner-action(); } } }
+        VerticalLayout { alignment: center; IconButton { icon: "M18 6L6 18 M6 6l12 12"; clicked => { Home.close-banner(); } } }
+    }
+}
+
+export component StrategyPicker inherits Press {
+    // колесо мыши над названием переключает стратегии; только там, где нечего прокручивать
+    in property <bool> wheel;
+    height: 54px;
+    scrolled(e) => {
+        if !root.wheel || Home.busy { return reject; }
+        Home.step(e.delta-y > 0 ? -1 : 1);
+        accept
+    }
+    enabled: !Home.busy;
+    clicked => { all.show(); }
+    Label { x: 60px; width: parent.width - 120px; horizontal-alignment: center; text: Home.strategy == "" ? L.t("нет стратегий", "no strategies") : Home.strategy; font-weight: 600; }
+    IconButton { x: 9px; icon: "M15 18l-6-6 6-6"; enabled: !Home.busy; clicked => { Home.step(-1); } }
+    IconButton { x: parent.width - 45px; icon: "M9 18l6-6-6-6"; enabled: !Home.busy; clicked => { Home.step(1); } }
+    all := Menu { y: root.height + 4px; width: root.width; choices: Home.strategies; picked(i) => { Home.choose-strategy(i); } }
+}
+
+// Кнопка внизу главной. Номера — как в ACTIONS (src/core/control/comfort.rs).
+component ActionCard inherits Press {
+    in property <int> kind;
+    callback go(int);
+    height: 72px;
+    enabled: kind != 6 || Home.pause-choices.length > 0;
+    opacity: self.enabled ? 1 : 0.5;
+    clicked => { if kind == 6 { menu.show(); } else { root.go([2, 4, 5, 3, 1, 2][kind]); } }
+    Icon {
+        y: 14px; width: 20px; height: 20px;
+        commands: [
+            "M8 6h13 M8 12h13 M8 18h13 M3 6h1.6 M3 12h1.6 M3 18h1.6",
+            "M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z",
+            "M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z M14 3v6h6 M8 13h8 M8 17h5",
+            "M3 3v18h18 M8 17v-5 M13 17V8 M18 17v-8",
+            "M13 2L4 14h7l-1 8 9-12h-7z",
+            "M11 4a7 7 0 1 0 0 14a7 7 0 1 0 0-14z M20 20l-4-4",
+            "M9 5v14 M15 5v14",
+        ][kind];
+    }
+    Label { y: 41px; height: 18px; width: parent.width - 12px; horizontal-alignment: center; font-size: 13px;
+        text: [L.t("Списки", "Lists"), L.t("Диагностика", "Diagnostics"), L.t("Журнал", "Log"), L.t("Статистика", "Statistics"), L.t("Стратегии", "Strategies"), L.t("Проверить сайт", "Check a site"), L.t("Пауза", "Pause")][kind]; }
+    menu := Menu { y: -self.height - 4px; width: max(170px, root.width); choices: Home.pause-choices; picked(i) => { Home.pause(i); } }
+}
+
+// Простой режим: большая кнопка и состояние.
+export component SimplePage inherits Rectangle {
+    if Home.banner != "" : BannerLine { x: 16px; y: 8px; width: parent.width - 32px; }
+    VerticalLayout {
+        alignment: center; spacing: 10px; padding-bottom: 40px;
+        HorizontalLayout { alignment: center; Power { size: 140px; keys: true; clicked => { Home.power(); } } }
+        Rectangle { height: 8px; }
+        Label { text: Home.title; font-size: 24px; font-weight: 600; color: Home.tone(Home.title-tone); horizontal-alignment: center; height: 28px; }
+        HorizontalLayout { alignment: center; Label { width: 320px; text: Home.subtitle; color: Theme.muted; wrap: word-wrap; horizontal-alignment: center; } }
+        if Home.progress >= 0 : HorizontalLayout {
+            alignment: center;
+            Rectangle { width: 260px; height: 3px; border-radius: 1.5px; background: Theme.knob; Rectangle { x: 0; width: parent.width * Home.progress; border-radius: 1.5px; background: Theme.accent; } }
+        }
+        if Home.progress >= 0 : HorizontalLayout { alignment: center; Pill { text: L.t("Остановить", "Stop"); quiet: true; clicked => { Home.stop-pick(); } } }
+    }
+}
+
+export component HomePage inherits Rectangle {
+    callback open-page(int);
+    property <bool> narrow: box.width < 560px;
+    Flickable {
+        content-height: box.preferred-height;
+        box := VerticalLayout {
+            x: 0; width: min(root.width, 1120px);
+            padding: 28px; padding-top: 20px;
+            spacing: 12px;
+            alignment: start;
+
+            if Home.banner != "" : BannerLine { }
+
+            Card {
+                height: 122px;
+                Power { x: 22px; keys: true; clicked => { Home.power(); } }
+                VerticalLayout {
+                    x: 122px; width: parent.width - 264px; alignment: center; spacing: 4px;
+                    Label { text: Home.title; font-size: 24px; font-weight: 600; color: Home.tone(Home.title-tone); }
+                    Label { text: Home.subtitle; color: Theme.muted; wrap: word-wrap; }
+                }
+                if Home.progress < 0 : Pill { x: parent.width - self.width - 18px; text: L.t("Подобрать", "Find"); quiet: true; enabled: !Home.busy; clicked => { Home.pick(); } }
+                if Home.progress >= 0 : Pill { x: parent.width - self.width - 18px; text: L.t("Остановить", "Stop"); clicked => { Home.stop-pick(); } }
+                if Home.progress >= 0 : Rectangle {
+                    x: 18px; y: parent.height - 8px; width: parent.width - 36px; height: 3px; border-radius: 1.5px; background: Theme.knob;
+                    Rectangle { x: 0; width: parent.width * Home.progress; border-radius: 1.5px; background: Theme.accent; animate width { duration: Theme.still ? 0ms : 300ms; } }
+                }
+            }
+
+            StrategyPicker { }
+
+            HorizontalLayout {
+                spacing: 12px;
+                for s in Home.sites : SiteCard { horizontal-stretch: 1; site: s; clicked => { Home.check(); } }
+            }
+            if Home.own.length > 0 : HorizontalLayout {
+                spacing: 12px;
+                for s in Home.own : SiteCard { horizontal-stretch: 1; site: s; clicked => { Home.check(); } }
+            }
+
+            Press {
+                height: 82px;
+                clicked => { root.open-page(3); }
+                Label { x: 16px; y: 12px; height: 20px; text: L.t("Сегодня", "Today"); font-weight: 600; }
+                Label { x: 90px; y: 12px; height: 20px; width: parent.width - 106px; horizontal-alignment: right; text: Home.today-text; font-size: 13px; color: Theme.muted; }
+                line := Rectangle {
+                    x: 16px; y: 41px; width: parent.width - 32px; height: 12px; border-radius: 4px; clip: true;
+                    background: Theme.bg;
+                    for b in Home.today : Rectangle { x: b.x * line.width; width: max(1px, b.w * line.width); background: Stats.tone(b.kind); }
+                }
+                for h in 5 : Label {
+                    x: 16px + (parent.width - 32px) * h / 4 - (h == 0 ? 0px : h == 4 ? 40px : 20px); y: 58px; width: 40px; height: 16px;
+                    horizontal-alignment: h == 0 ? left : h == 4 ? right : center;
+                    text: ["00:00", "06:00", "12:00", "18:00", "24:00"][h]; font-size: 12px; color: Theme.dim; overflow: clip;
+                }
+            }
+
+            // плитки: по две в ряд, в узком окне — по одной
+            Rectangle {
+                property <int> columns: root.narrow ? 1 : 2;
+                property <length> cell: (self.width - (columns - 1) * 12px) / columns;
+                height: ceil(Home.tiles.length / columns) * 78px - 12px;
+                visible: Home.tiles.length > 0;
+                for t[i] in Home.tiles : TileCard {
+                    x: mod(i, columns) * (cell + 12px); y: floor(i / columns) * 78px; width: cell;
+                    tile: t; index: i; enabled: !Home.busy || t.choices.length == 0;
+                }
+            }
+
+            Card {
+                VerticalLayout {
+                    padding: 16px; spacing: 5px;
+                    Label { text: L.t("Последние события", "Recent events"); font-weight: 600; height: 22px; }
+                    for e in Home.events : HorizontalLayout {
+                        height: 22px;
+                        Label { width: 56px; text: e.time; font-size: 13px; color: Theme.dim; }
+                        Label { text: e.text; font-size: 13px; color: Theme.muted; horizontal-stretch: 1; }
+                    }
+                }
+            }
+
+            if Home.details.length > 0 : Card {
+                VerticalLayout {
+                    padding: 16px; spacing: 5px;
+                    Label { text: L.t("Адреса, проверено в ", "Addresses, checked at ") + Home.checked-at; height: 22px; }
+                    for d in Home.details : HorizontalLayout {
+                        height: 20px;
+                        Label { width: 90px; text: d.text; font-size: 13px; color: Home.tone(d.tone); }
+                        Label { text: d.name; font-size: 13px; color: Theme.muted; horizontal-stretch: 1; }
+                    }
+                }
+            }
+
+            if Home.actions.length > 0 : HorizontalLayout {
+                spacing: 12px;
+                for k in Home.actions : ActionCard { horizontal-stretch: 1; preferred-width: 0; kind: k; go(p) => { root.open-page(p); } }
+            }
+        }
+    }
+}
+
+// Длинное объяснение ошибки поверх окна.
+export component ErrorBox inherits Rectangle {
+    background: #000000a0;
+    TouchArea { }
+    Rectangle {
+        width: min(520px, parent.width - 60px); height: min(col.preferred-height, parent.height - 60px);
+        background: Theme.surface; border-radius: 12px; border-width: 1px; border-color: Theme.line;
+        col := VerticalLayout {
+            padding: 22px; spacing: 14px;
+            Label { text: Home.error-title + L.t(": не получилось", ": failed"); font-size: 18px; font-weight: 600; height: 26px; }
+            Label { text: Home.error-text; wrap: word-wrap; vertical-alignment: top; }
+            HorizontalLayout { alignment: end; Pill { text: L.t("Понятно", "Got it"); clicked => { Home.error-text = ""; } } }
+        }
+    }
+}
+
+// Строка внизу, сама исчезает через 5 секунд.
+export component HintLine inherits Rectangle {
+    height: 28px;
+    Timer { interval: 5s; running: Home.hint != ""; triggered => { Home.hint = ""; } }
+    Label { x: 16px; width: parent.width - 32px; horizontal-alignment: center; text: Home.hint; font-size: 13px; color: Home.hint-error ? Theme.danger : Theme.muted; }
+}

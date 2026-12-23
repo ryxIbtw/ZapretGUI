@@ -1,0 +1,77 @@
+// Шапка окна: поиск по программе, профиль обхода и светлая или тёмная тема.
+import { Theme, Label, Icon, L } from "theme.slint";
+import { Press, IconButton, TextField, Menu } from "widgets.slint";
+import { Home } from "home.slint";
+
+export struct Hit { title: string, place: string }
+
+export global Search {
+    in property <[Hit]> hits;
+    in-out property <string> query;
+    in-out property <int> at;
+    in-out property <bool> open;
+    callback find(string);
+    callback go(int);
+}
+
+export component Header inherits Rectangle {
+    // узкое окно: у профиля остаётся только значок
+    property <bool> tight: self.width < 640px;
+    background: Theme.bg;
+    height: 64px;
+    public function start() { field.focus(); }
+    function done() { Search.open = false; Search.query = ""; field.text = ""; Search.find(""); field.blur(); }
+    field := TextField {
+        x: 28px; width: min(440px, parent.width - (tight ? 160px : 300px));
+        lead: 28px;
+        background: Theme.surface;
+        placeholder: L.t("Поиск: настройки, сайты, стратегии", "Search settings, sites, strategies");
+        edited(t) => { Search.query = t; Search.at = 0; Search.find(t); Search.open = t != ""; }
+        moved(d) => { if Search.hits.length > 0 { Search.at = mod(Search.at + d + Search.hits.length, Search.hits.length); } }
+        accepted => { if Search.hits.length > 0 { Search.go(Search.at); root.done(); } }
+        escaped => { root.done(); }
+        Icon { x: 12px; width: 18px; height: 18px; commands: "M11 4a7 7 0 1 0 0 14a7 7 0 1 0 0-14z M20 20l-4-4"; stroke: field.active ? Theme.accent : Theme.muted; }
+    }
+    if !tight && Search.query == "" && !field.active : Label { x: field.x + field.width - 58px; width: 46px; text: "Ctrl+K"; font-size: 12px; color: Theme.dim; horizontal-alignment: right; }
+    changed picked => { if picked { root.done(); picked = false; } }
+    in-out property <bool> picked;
+    theme := IconButton {
+        x: parent.width - 64px;
+        icon: Theme.light
+            ? "M12 8a4 4 0 1 0 0 8a4 4 0 1 0 0-8z M12 2v2 M12 20v2 M4.9 4.9l1.4 1.4 M17.7 17.7l1.4 1.4 M2 12h2 M20 12h2 M4.9 19.1l1.4-1.4 M17.7 6.3l1.4-1.4"
+            : "M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z";
+        clicked => { Home.flip-theme(); }
+    }
+    chip := Press {
+        x: theme.x - self.width - 10px; height: 40px; width: tight ? 40px : 180px;
+        border-radius: 10px;
+        clicked => { menu.show(); }
+        Rectangle {
+            x: tight ? 6px : 7px; width: 28px; height: 28px; border-radius: 14px; background: Theme.accent-deep;
+            Icon { width: 16px; height: 16px; stroke: Theme.accent; commands: "M12 4a4 4 0 1 0 0 8a4 4 0 1 0 0-8z M4.5 20.5a7.5 7.5 0 0 1 15 0"; }
+        }
+        if !tight : Label { x: 44px; width: parent.width - 72px; text: Home.profile; }
+        if !tight : Icon { x: parent.width - 24px; width: 14px; height: 14px; commands: "M6 9l6 6 6-6"; }
+        menu := Menu { x: chip.width - self.width; y: chip.height + 6px; width: 240px; choices: Home.profiles; picked(i) => { Home.choose-profile(i); } }
+    }
+}
+
+// Найденное — под строкой поиска, поверх страницы.
+export component SearchList inherits Rectangle {
+    callback picked(int);
+    height: max(1, Search.hits.length) * 52px + 12px;
+    background: Theme.surface; border-radius: 12px; border-width: 1px; border-color: Theme.line;
+    drop-shadow-blur: 24px; drop-shadow-offset-y: 6px; drop-shadow-color: #00000059;
+    TouchArea { }
+    if Search.hits.length == 0 : Label { text: L.t("Ничего не нашлось", "Nothing found"); color: Theme.muted; }
+    for h[i] in Search.hits : Rectangle {
+        x: 6px; y: 6px + i * 52px; width: parent.width - 12px; height: 52px; border-radius: 8px;
+        background: Search.at == i ? Theme.accent-deep : t.has-hover ? Theme.hover : Theme.hover.with-alpha(0);
+        t := TouchArea { mouse-cursor: pointer; clicked => { root.picked(i); } }
+        VerticalLayout {
+            x: 12px; width: parent.width - 24px; padding-top: 7px; padding-bottom: 7px;
+            Label { text: h.title; }
+            Label { text: h.place; font-size: 13px; color: Theme.muted; }
+        }
+    }
+}

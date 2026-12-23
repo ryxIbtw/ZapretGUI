@@ -1,0 +1,61 @@
+import { Theme, Label, L } from "theme.slint";
+import { Pill, TextField } from "widgets.slint";
+import { Home } from "home.slint";
+
+export struct JournalRow { time: string, text: string, tone: int }
+
+export global Log {
+    in property <[JournalRow]> rows;
+    in property <string> summary;
+    in property <bool> more;
+    in-out property <string> query;
+    in-out property <bool> problems;
+    callback opened();
+    callback changed-filter();
+    callback show-more();
+    callback open-file();
+    callback save();
+    callback copy();
+}
+
+export component JournalPage inherits Rectangle {
+    VerticalLayout {
+        padding: 28px; padding-bottom: 0; spacing: 10px;
+        HorizontalLayout {
+            spacing: 8px; height: 36px;
+            Label { text: L.t("Журнал", "Log"); font-size: 23px; font-weight: 600; horizontal-stretch: 1; }
+            Pill { text: L.t("Открыть файл", "Open file"); quiet: true; clicked => { Log.open-file(); } }
+            Pill { text: L.t("Сохранить", "Save"); quiet: true; clicked => { Log.save(); } }
+            Pill { text: L.t("Копировать", "Copy"); clicked => { Log.copy(); } }
+        }
+        HorizontalLayout {
+            spacing: 8px; height: 38px;
+            TextField {
+                horizontal-stretch: 1; placeholder: L.t("Поиск по журналу…", "Search the log…");
+                init => { self.text = Log.query; }
+                edited(s) => { Log.query = s; Log.changed-filter(); }
+                escaped => { self.text = ""; Log.query = ""; Log.changed-filter(); }
+            }
+            VerticalLayout {
+                alignment: center;
+                Pill { text: L.t("Только проблемы", "Problems only"); quiet: !Log.problems; clicked => { Log.problems = !Log.problems; Log.changed-filter(); } }
+            }
+        }
+        Label { text: Log.summary; font-size: 13px; color: Theme.muted; height: 18px; }
+        Rectangle {
+            vertical-stretch: 1; border-radius: 12px; background: Theme.surface; clip: true;
+            Flickable {
+                content-height: list.preferred-height;
+                list := VerticalLayout {
+                    padding: 12px; padding-left: 16px; padding-right: 16px; spacing: 5px; alignment: start;
+                    for r in Log.rows : HorizontalLayout {
+                        spacing: 14px;
+                        Label { width: 130px; text: r.time; font-size: 13px; color: Theme.dim; vertical-alignment: top; }
+                        Label { text: r.text; font-size: 13px; color: Home.tone(r.tone); wrap: word-wrap; vertical-alignment: top; horizontal-stretch: 1; }
+                    }
+                    if Log.more : HorizontalLayout { alignment: start; Pill { text: L.t("Показать ещё", "Show more"); quiet: true; clicked => { Log.show-more(); } } }
+                }
+            }
+        }
+    }
+}

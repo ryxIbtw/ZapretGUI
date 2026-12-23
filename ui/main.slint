@@ -1,0 +1,185 @@
+import { Theme, Label, Card, Icon, L } from "theme.slint";
+import { Stats, StatsPage } from "stats.slint";
+import { Home, HomePage, SimplePage, StrategyPicker, Power, SiteCard, ErrorBox, HintLine } from "home.slint";
+import { Strategies, StrategiesPage, Own, OwnBox } from "strategies.slint";
+import { Pick, SetupBox, ResultsBox } from "pick.slint";
+import { Diag, DiagPage } from "diag.slint";
+import { Log, JournalPage } from "journal.slint";
+import { Lists, ListsPage, Edit, EditBox } from "lists.slint";
+import { Config, SettingsPage, Question, QuestionBox } from "settings.slint";
+import { Dialog, DialogBox, Welcome, WelcomeBox, Tour, TourBox } from "dialog.slint";
+import { Header, Search, SearchList, Hit } from "header.slint";
+import { Scheme, SchemeBox, Preset } from "scheme.slint";
+import { IconButton, Link } from "widgets.slint";
+import { About, AboutPage, ReportBox } from "about.slint";
+export { Theme, Stats, Home, Strategies, Pick, Diag, Log, Lists, Edit, Config, Question, About, Own, Dialog, Welcome, Tour, L, Search, Hit, Scheme, Preset }
+
+struct Page { name: string, icon: string }
+
+component NavItem inherits Rectangle {
+    in property <Page> page;
+    in property <bool> active;
+    in property <bool> small;
+    out property <bool> hot: touch.has-hover;
+    callback clicked <=> touch.clicked;
+    height: 44px;
+    border-radius: 8px;
+    background: active ? Theme.accent-deep : touch.has-hover ? Theme.hover : Theme.hover.with-alpha(0);
+    animate background { duration: Theme.quick; easing: ease-out; }
+    touch := TouchArea { mouse-cursor: pointer; }
+    if active : Rectangle { x: 0; width: 3px; height: 20px; border-radius: 1.5px; background: Theme.accent; }
+    Icon { x: small ? (parent.width - 20px) / 2 : 14px; width: 20px; height: 20px; commands: page.icon; stroke: active ? Theme.accent : touch.has-hover ? Theme.text : Theme.muted; }
+    if !small : Label { x: 46px; width: parent.width - 52px; text: page.name; font-weight: active ? 600 : 400; color: active || touch.has-hover ? Theme.text : Theme.muted; }
+}
+
+// Состояние внизу меню: видно на любой странице, в том числе ход подбора.
+component SideStatus inherits Rectangle {
+    in property <bool> small;
+    callback clicked <=> touch.clicked;
+    property <bool> picking: Home.progress >= 0;
+    height: small ? 44px : picking ? 92px : sub.text != "" ? 58px : 40px;
+    border-radius: 12px;
+    background: touch.has-hover ? Theme.hover : Theme.bg;
+    touch := TouchArea { mouse-cursor: pointer; }
+    Rectangle { x: small ? (parent.width - 10px) / 2 : 12px; y: small ? 17px : 15px; width: 10px; height: 10px; border-radius: 5px; background: Home.busy ? Theme.warn : Home.on ? Home.tone(Home.title-tone) : Theme.dim; }
+    if !small : Label { x: 30px; y: 10px; height: 20px; width: parent.width - 38px; text: Home.title; font-size: 13px; font-weight: 600; }
+    sub := Label { visible: !small; x: 30px; y: 30px; height: 18px; width: parent.width - 38px; text: picking ? Home.subtitle : Home.on && !Home.busy ? Home.strategy : ""; font-size: 12px; color: Theme.muted; }
+    if picking && !small : Rectangle {
+        x: 12px; y: 54px; width: parent.width - 24px; height: 4px; border-radius: 2px; background: Theme.knob;
+        Rectangle { x: 0; width: parent.width * clamp(Home.progress, 0.02, 1); border-radius: 2px; background: Theme.accent; }
+    }
+    if picking && !small : Link { x: 12px; y: 64px; text: L.t("Остановить подбор", "Stop the test"); clicked => { Home.stop-pick(); } }
+}
+
+export component MainWindow inherits Window {
+    title: "ZapretGUI";
+    preferred-width: 1200px; preferred-height: 800px;
+    min-width: Home.simple ? 440px : 760px; min-height: Home.simple ? 560px : 580px;
+    background: Theme.bg;
+    default-font-family: "Segoe UI";
+    in-out property <int> page: 0;
+    // узкое окно: в меню остаются только значки
+    property <bool> small: root.width < 1000px;
+    property <length> side: Home.simple ? 0px : small ? 68px : 224px;
+    property <int> hovered: -1;
+    // Ctrl+K или Ctrl+F
+    public function start-search() { if !Home.simple { header.start(); } }
+    property <[Page]> pages: [
+        { name: L.t("Главная", "Home"), icon: "M12 3v8 M6.3 6.8a8 8 0 1 0 11.4 0" },
+        { name: L.t("Стратегии", "Strategies"), icon: "M8 6h13 M8 12h13 M8 18h13 M3 6h1.6 M3 12h1.6 M3 18h1.6" },
+        { name: L.t("Сайты и списки", "Sites and lists"), icon: "M2 12a10 10 0 1 0 20 0a10 10 0 1 0-20 0z M2 12h20 M12 2a15.3 15.3 0 0 1 4 10a15.3 15.3 0 0 1-4 10a15.3 15.3 0 0 1-4-10a15.3 15.3 0 0 1 4-10z" },
+        { name: L.t("Статистика", "Statistics"), icon: "M3 3v18h18 M8 17v-5 M13 17V8 M18 17v-8" },
+        { name: L.t("Диагностика", "Diagnostics"), icon: "M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z" },
+        { name: L.t("Журнал", "Log"), icon: "M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z M14 3v6h6 M8 13h8 M8 17h5" },
+        { name: L.t("Настройки", "Settings"), icon: "M12 9a3 3 0 1 0 0 6a3 3 0 1 0 0-6z M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" },
+        { name: L.t("О программе", "About"), icon: "M12 2a10 10 0 1 0 0 20a10 10 0 1 0 0-20z M12 16v-4 M11.2 8h1.6" },
+    ];
+    // простой режим: вместо меню — строка сверху
+    if Home.simple : Rectangle {
+        y: 0; height: 52px;
+        Label { x: 20px; text: root.page == 0 ? "ZapretGUI" : root.pages[root.page].name; font-size: 16px; font-weight: 600; }
+        IconButton { x: parent.width - 46px; icon: root.page == 0 ? root.pages[6].icon : "M15 18l-6-6 6-6"; clicked => { root.page = root.page == 0 ? 6 : 0; } }
+    }
+    HorizontalLayout {
+        x: 0; y: 0; width: 100%; height: 100%;
+        padding-top: Home.simple ? 52px : 0px;
+        if !Home.simple : Rectangle {
+            width: root.side;
+            background: Theme.surface;
+            VerticalLayout {
+                padding: 12px; padding-top: 0;
+                spacing: 4px;
+                alignment: start;
+                Rectangle {
+                    height: 64px;
+                    Rectangle {
+                        x: root.small ? 6px : 8px; width: 32px; height: 32px; border-radius: 8px; background: Theme.accent;
+                        Icon { width: 18px; height: 18px; stroke: Theme.on-accent; stroke-width: 2.2px; commands: "M12 3v8 M6.3 6.8a8 8 0 1 0 11.4 0"; }
+                    }
+                    if !root.small : Label { x: 50px; text: "ZapretGUI"; font-size: 17px; font-weight: 600; }
+                }
+                for p[i] in root.pages : NavItem {
+                    page: p; small: root.small; active: root.page == i; clicked => { root.page = i; }
+                    changed hot => { if self.hot { root.hovered = i; } else if root.hovered == i { root.hovered = -1; } }
+                }
+            }
+            SideStatus { small: root.small; x: 12px; y: parent.height - (root.small ? 12px : 44px) - self.height; width: parent.width - 24px; clicked => { root.page = 0; } }
+            if !root.small : version := TouchArea {
+                x: 24px; y: parent.height - 36px; width: 170px; height: 24px;
+                enabled: Home.new-version; mouse-cursor: Home.new-version ? pointer : default;
+                clicked => { Home.press-version(); }
+                Label { width: parent.width; height: parent.height; text: Home.version; font-size: 13px; color: !Home.new-version ? Theme.dim : version.has-hover ? Theme.text : Theme.accent; }
+            }
+            Rectangle { x: parent.width - 1px; width: 1px; background: Theme.line; }
+        }
+        Rectangle {
+            horizontal-stretch: 1;
+            VerticalLayout {
+                if !Home.simple : Rectangle { height: 64px; }
+                if root.page == 0 && !Home.simple : HomePage { vertical-stretch: 1; open-page(p) => { root.page = p; } }
+                if root.page == 0 && Home.simple : SimplePage { vertical-stretch: 1; }
+                if root.page == 3 : StatsPage { vertical-stretch: 1; init => { Stats.reload(); } }
+                if root.page == 1 : StrategiesPage { vertical-stretch: 1; init => { Strategies.opened(); } }
+                if root.page == 4 : DiagPage { vertical-stretch: 1; init => { Diag.run(); } }
+                if root.page == 5 : JournalPage { vertical-stretch: 1; init => { Log.opened(); } }
+                if root.page == 2 : ListsPage { vertical-stretch: 1; init => { Lists.opened(); } }
+                if root.page == 6 : SettingsPage { vertical-stretch: 1; init => { Config.opened(); } }
+                if root.page == 7 : AboutPage { vertical-stretch: 1; init => { About.opened(); } }
+                HintLine { }
+            }
+        }
+    }
+    header := Header { visible: !Home.simple; x: root.side; y: 0; width: root.width - root.side; }
+    if !Home.simple : Rectangle { x: root.side; y: 63px; width: root.width - root.side; height: 1px; background: Theme.line; }
+    if Search.open && !Home.simple : TouchArea { clicked => { header.picked = true; } }
+    if Search.open && !Home.simple : SearchList {
+        x: root.side + 28px; y: 58px; width: min(440px, root.width - root.side - 56px);
+        picked(i) => { Search.go(i); header.picked = true; }
+    }
+    // название раздела, когда в меню только значки
+    if root.small && root.hovered >= 0 && !Home.simple : Rectangle {
+        x: root.side + 6px; y: 64px + root.hovered * 48px + 6px; width: tip.preferred-width + 24px; height: 32px;
+        background: Theme.knob; border-radius: 8px;
+        tip := Label { text: root.pages[root.hovered].name; font-size: 13px; }
+    }
+    if Pick.setup : SetupBox { width: 100%; height: 100%; }
+    if Pick.results : ResultsBox { width: 100%; height: 100%; }
+    if Edit.open : EditBox { width: 100%; height: 100%; }
+    if Question.open : QuestionBox { width: 100%; height: 100%; }
+    if Own.open : OwnBox { width: 100%; height: 100%; }
+    if About.reporting : ReportBox { width: 100%; height: 100%; }
+    if Tour.open : TourBox { width: 100%; height: 100%; }
+    if Scheme.open : SchemeBox { width: 100%; height: 100%; }
+    if Dialog.open : DialogBox { width: 100%; height: 100%; }
+    if Welcome.open : WelcomeBox { width: 100%; height: 100%; }
+    if Home.error-text != "" : ErrorBox { width: 100%; height: 100%; }
+}
+
+// Мини-панель у значка в трее.
+export component Flyout inherits Window {
+    title: "ZapretGUI";
+    no-frame: true; always-on-top: true;
+    width: 300px; height: 384px;
+    background: Theme.bg;
+    default-font-family: "Segoe UI";
+    callback open();
+    callback leave();
+    Rectangle { border-width: 1px; border-color: Theme.line; }
+    FocusScope {
+        init => { self.focus(); }
+        key-pressed(e) => {
+            if e.text == Key.Escape { root.leave(); return accept; }
+            reject
+        }
+    }
+    Label { x: 16px; y: 12px; height: 22px; text: "ZapretGUI"; font-weight: 600; }
+    Link { x: parent.width - self.width - 16px; y: 13px; text: L.t("Открыть", "Open"); clicked => { root.open(); } }
+    Power { y: 46px; size: 104px; clicked => { Home.power(); } }
+    Label { y: 158px; height: 26px; width: parent.width - 28px; text: Home.title; font-size: 18px; font-weight: 600; color: Home.tone(Home.title-tone); horizontal-alignment: center; }
+    Label { y: 184px; height: 50px; width: parent.width - 28px; text: Home.subtitle; font-size: 13px; color: Theme.muted; wrap: word-wrap; horizontal-alignment: center; vertical-alignment: top; }
+    HorizontalLayout {
+        x: 14px; y: 240px; width: parent.width - 28px; height: 66px; spacing: 10px;
+        for s in Home.sites : SiteCard { horizontal-stretch: 1; preferred-width: 0; site: s; clicked => { Home.check(); } }
+    }
+    StrategyPicker { x: 14px; y: 316px; width: parent.width - 28px; wheel: true; }
+}
