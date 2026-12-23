@@ -31,49 +31,70 @@ component Question inherits Press {
     }
 }
 
+component AboutApp inherits VerticalLayout {
+    spacing: 10px; alignment: start;
+    Card {
+        VerticalLayout {
+            padding: 18px; spacing: 8px;
+            Label { text: "Zapret GUI"; font-size: 18px; font-weight: 600; }
+            Label { text: About.version; color: Theme.muted; }
+            Label { text: L.t("Неофициальный интерфейс. Сам zapret-discord-youtube принадлежит его авторам.", "Unofficial GUI. zapret-discord-youtube itself belongs to its authors."); font-size: 13px; color: Theme.muted; wrap: word-wrap; }
+            HorizontalLayout {
+                alignment: start; spacing: 18px;
+                Link { text: L.t("ZapretGUI на GitHub", "ZapretGUI on GitHub"); clicked => { About.open(0); } }
+                Link { text: L.t("zapret от Flowseal", "zapret by Flowseal"); clicked => { About.open(1); } }
+                Link { text: L.t("Лицензия MIT", "MIT license"); clicked => { About.open(2); } }
+            }
+        }
+    }
+    HorizontalLayout {
+        spacing: 8px; alignment: start;
+        Pill { text: L.t("Сообщить о проблеме", "Report a problem"); clicked => { About.report(); } }
+        Pill { text: L.t("Обсуждения", "Discussions"); quiet: true; clicked => { About.open(3); } }
+        Pill { text: L.t("Папка zapret", "zapret folder"); quiet: true; clicked => { About.open(4); } }
+        Pill { text: "service.bat"; quiet: true; clicked => { About.open(5); } }
+    }
+}
+
+component AboutFaq inherits VerticalLayout {
+    spacing: 10px; alignment: start;
+    Label { text: L.t("Частые вопросы", "Common questions"); font-size: 13px; color: Theme.muted; height: 24px; }
+    for f in About.faq : Question { item: f; }
+}
+
+component AboutFile inherits VerticalLayout {
+    spacing: 10px; alignment: start;
+    Label { text: L.t("Подлинность", "Authenticity"); font-size: 13px; color: Theme.muted; height: 24px; }
+    Card {
+        VerticalLayout {
+            padding: 14px; padding-left: 16px; spacing: 6px;
+            HorizontalLayout {
+                spacing: 12px;
+                Label { text: "SHA256: " + About.sha; font-size: 13px; color: Theme.muted; horizontal-stretch: 1; }
+                Link { text: L.t("Скопировать", "Copy"); clicked => { About.copy-sha(); } }
+            }
+            Label { text: L.t("Проверить сборку: gh attestation verify ZapretGUI.exe -R ryxIbtw/ZapretGUI", "Verify the build: gh attestation verify ZapretGUI.exe -R ryxIbtw/ZapretGUI"); font-size: 13px; color: Theme.muted; }
+        }
+    }
+    HorizontalLayout { alignment: start; Rectangle { width: 170px; height: 84px; AboutSlint { } TouchArea { mouse-cursor: pointer; clicked => { About.open(6); } } } }
+}
+
 export component AboutPage inherits Rectangle {
     Flickable {
+        x: 0; y: 0; width: root.width; height: root.height;
         content-height: box.preferred-height;
         box := VerticalLayout {
-            x: 0; width: min(root.width, 1120px);
+            x: 0; width: root.width;
             padding: 28px; spacing: 10px; alignment: start;
             Label { text: L.t("О программе", "About"); font-size: 23px; font-weight: 600; height: 34px; }
-            Card {
-                VerticalLayout {
-                    padding: 18px; spacing: 8px;
-                    Label { text: "Zapret GUI"; font-size: 18px; font-weight: 600; }
-                    Label { text: About.version; color: Theme.muted; }
-                    Label { text: L.t("Неофициальный интерфейс. Сам zapret-discord-youtube принадлежит его авторам.", "Unofficial GUI. zapret-discord-youtube itself belongs to its authors."); font-size: 13px; color: Theme.muted; wrap: word-wrap; }
-                    HorizontalLayout {
-                        alignment: start; spacing: 18px;
-                        Link { text: L.t("ZapretGUI на GitHub", "ZapretGUI on GitHub"); clicked => { About.open(0); } }
-                        Link { text: L.t("zapret от Flowseal", "zapret by Flowseal"); clicked => { About.open(1); } }
-                        Link { text: L.t("Лицензия MIT", "MIT license"); clicked => { About.open(2); } }
-                    }
-                }
+            if root.width < 1240px : AboutApp { }
+            if root.width < 1240px : AboutFaq { }
+            if root.width < 1240px : AboutFile { }
+            if root.width >= 1240px : HorizontalLayout {
+                spacing: 16px;
+                VerticalLayout { width: (root.width - 72px) / 2; spacing: 10px; alignment: start; AboutApp { } AboutFile { } }
+                AboutFaq { width: (root.width - 72px) / 2; }
             }
-            HorizontalLayout {
-                spacing: 8px; alignment: start;
-                Pill { text: L.t("Сообщить о проблеме", "Report a problem"); clicked => { About.report(); } }
-                Pill { text: L.t("Обсуждения", "Discussions"); quiet: true; clicked => { About.open(3); } }
-                Pill { text: L.t("Папка zapret", "zapret folder"); quiet: true; clicked => { About.open(4); } }
-                Pill { text: "service.bat"; quiet: true; clicked => { About.open(5); } }
-            }
-            Label { text: L.t("Частые вопросы", "Common questions"); font-size: 13px; color: Theme.muted; height: 24px; }
-            for f in About.faq : Question { item: f; }
-            Label { text: L.t("Подлинность", "Authenticity"); font-size: 13px; color: Theme.muted; height: 24px; }
-            Card {
-                VerticalLayout {
-                    padding: 14px; padding-left: 16px; spacing: 6px;
-                    HorizontalLayout {
-                        spacing: 12px;
-                        Label { text: "SHA256: " + About.sha; font-size: 13px; color: Theme.muted; horizontal-stretch: 1; }
-                        Link { text: L.t("Скопировать", "Copy"); clicked => { About.copy-sha(); } }
-                    }
-                    Label { text: L.t("Проверить сборку: gh attestation verify ZapretGUI.exe -R ryxIbtw/ZapretGUI", "Verify the build: gh attestation verify ZapretGUI.exe -R ryxIbtw/ZapretGUI"); font-size: 13px; color: Theme.muted; }
-                }
-            }
-            HorizontalLayout { alignment: start; Rectangle { width: 170px; height: 84px; AboutSlint { } TouchArea { mouse-cursor: pointer; clicked => { About.open(6); } } } }
         }
     }
 }

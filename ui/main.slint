@@ -10,9 +10,10 @@ import { Config, SettingsPage, Question, QuestionBox } from "settings.slint";
 import { Dialog, DialogBox, Welcome, WelcomeBox, Tour, TourBox } from "dialog.slint";
 import { Header, Search, SearchList, Hit } from "header.slint";
 import { Scheme, SchemeBox, Preset } from "scheme.slint";
+import { Frame, WindowButtons } from "frame.slint";
 import { IconButton, Link } from "widgets.slint";
 import { About, AboutPage, ReportBox } from "about.slint";
-export { Theme, Stats, Home, Strategies, Pick, Diag, Log, Lists, Edit, Config, Question, About, Own, Dialog, Welcome, Tour, L, Search, Hit, Scheme, Preset }
+export { Theme, Stats, Home, Strategies, Pick, Diag, Log, Lists, Edit, Config, Question, About, Own, Dialog, Welcome, Tour, L, Search, Hit, Scheme, Preset, Frame }
 
 struct Page { name: string, icon: string }
 
@@ -64,6 +65,15 @@ export component MainWindow inherits Window {
     property <int> hovered: -1;
     // Ctrl+K или Ctrl+F
     public function start-search() { if !Home.simple { header.start(); } }
+    property <bool> covered: Pick.setup || Pick.results || Edit.open || Question.open || Own.open || About.reporting || Tour.open || Scheme.open || Dialog.open || Welcome.open || Home.error-text != "";
+    // что под мышью вверху окна: 0 — страница, 1 — за это место окно перетаскивают, 2 — «Развернуть»
+    public pure function zone(x: length, y: length) -> int {
+        y >= frame.height ? 0
+            : x >= frame.x ? (x >= frame.x + 44px && x < frame.x + 88px ? 2 : 0)
+            : covered ? (y < 20px ? 1 : 0)
+            : Home.simple ? (x < frame.x - 46px ? 1 : 0)
+            : x < side || !header.taken(x - side) ? 1 : 0
+    }
     property <[Page]> pages: [
         { name: L.t("Главная", "Home"), icon: "M12 3v8 M6.3 6.8a8 8 0 1 0 11.4 0" },
         { name: L.t("Стратегии", "Strategies"), icon: "M8 6h13 M8 12h13 M8 18h13 M3 6h1.6 M3 12h1.6 M3 18h1.6" },
@@ -78,7 +88,7 @@ export component MainWindow inherits Window {
     if Home.simple : Rectangle {
         y: 0; height: 52px;
         Label { x: 20px; text: root.page == 0 ? "ZapretGUI" : root.pages[root.page].name; font-size: 16px; font-weight: 600; }
-        IconButton { x: parent.width - 46px; icon: root.page == 0 ? root.pages[6].icon : "M15 18l-6-6 6-6"; clicked => { root.page = root.page == 0 ? 6 : 0; } }
+        IconButton { x: parent.width - 186px; icon: root.page == 0 ? root.pages[6].icon : "M15 18l-6-6 6-6"; clicked => { root.page = root.page == 0 ? 6 : 0; } }
     }
     HorizontalLayout {
         x: 0; y: 0; width: 100%; height: 100%;
@@ -153,6 +163,7 @@ export component MainWindow inherits Window {
     if Dialog.open : DialogBox { width: 100%; height: 100%; }
     if Welcome.open : WelcomeBox { width: 100%; height: 100%; }
     if Home.error-text != "" : ErrorBox { width: 100%; height: 100%; }
+    frame := WindowButtons { x: root.width - self.width; y: 0; height: Home.simple ? 52px : 64px; }
 }
 
 // Мини-панель у значка в трее.

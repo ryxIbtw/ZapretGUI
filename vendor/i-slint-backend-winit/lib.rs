@@ -47,6 +47,9 @@ mod windows_settings;
 /// Re-export of the winit crate.
 pub use winit;
 
+/// ZapretGUI: called with the handle of every window as soon as it is created, still hidden.
+pub static WINDOW_CREATED: std::sync::OnceLock<fn(isize)> = std::sync::OnceLock::new();
+
 /// Internal type used by the winit backend for thread communication and window system updates.
 ///
 /// See also [`EventLoopBuilder`]

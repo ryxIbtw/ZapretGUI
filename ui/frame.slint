@@ -1,0 +1,37 @@
+// Кнопки окна в стиле программы: рамки Windows сверху нет (src/app/hooks.rs).
+import { Theme, Icon } from "theme.slint";
+
+export global Frame {
+    in property <bool> maximized;
+    // мышь над «Развернуть»: эту кнопку ведёт Windows, чтобы показывать раскладки окон
+    in property <bool> hot;
+    // 0 свернуть, 1 развернуть или вернуть размер, 2 закрыть
+    callback command(int);
+}
+
+component FrameButton inherits Rectangle {
+    in property <string> icon;
+    in property <bool> hot: t.has-hover;
+    in property <bool> closing;
+    callback clicked <=> t.clicked;
+    width: 44px;
+    t := TouchArea { }
+    Rectangle {
+        width: 36px; height: 36px; border-radius: 8px;
+        background: !root.hot ? Theme.knob.with-alpha(0) : root.closing ? #e5484d : Theme.knob;
+        animate background { duration: Theme.quick; }
+        Icon { width: 18px; height: 18px; commands: root.icon; stroke: root.hot && root.closing ? white : root.hot ? Theme.text : Theme.muted; }
+    }
+}
+
+export component WindowButtons inherits HorizontalLayout {
+    width: 144px;
+    padding-right: 12px;
+    FrameButton { icon: "M5 12h14"; clicked => { Frame.command(0); } }
+    FrameButton {
+        hot: Frame.hot;
+        icon: Frame.maximized ? "M5 9h10v10h-10z M9 9V5h10v10h-4" : "M6 6h12v12h-12z";
+        clicked => { Frame.command(1); }
+    }
+    FrameButton { icon: "M6 6l12 12 M18 6L6 18"; closing: true; clicked => { Frame.command(2); } }
+}

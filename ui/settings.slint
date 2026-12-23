@@ -81,10 +81,13 @@ export component SettingsPage inherits Rectangle {
         Flickable {
             vertical-stretch: 1;
             content-height: list.preferred-height;
-            list := VerticalLayout {
-                x: 0; width: min(parent.width, 1064px);
-                spacing: 10px; padding-bottom: 20px; alignment: start;
-                for r[i] in Config.rows : SettingCard { data: r; index: i; }
+            // большое окно: по две в ряд
+            list := Rectangle {
+                property <int> columns: self.width >= 1184px ? 2 : 1;
+                property <length> cell: (self.width - (columns - 1) * 12px) / columns;
+                x: 0; y: 0; width: parent.width;
+                preferred-height: ceil(Config.rows.length / columns) * 76px + 10px; height: self.preferred-height;
+                for r[i] in Config.rows : SettingCard { x: mod(i, columns) * (cell + 12px); y: floor(i / columns) * 76px; width: cell; data: r; index: i; }
             }
         }
     }

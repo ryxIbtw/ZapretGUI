@@ -16,13 +16,15 @@ export global Search {
 
 export component Header inherits Rectangle {
     // узкое окно: у профиля остаётся только значок
-    property <bool> tight: self.width < 640px;
+    property <bool> tight: self.width < 780px;
     background: Theme.bg;
     height: 64px;
+    // занято ли место по ширине: за свободное окно можно перетаскивать
+    public pure function taken(at: length) -> bool { (at >= field.x && at < field.x + field.width) || (at >= chip.x && at < theme.x + theme.width) }
     public function start() { field.focus(); }
     function done() { Search.open = false; Search.query = ""; field.text = ""; Search.find(""); field.blur(); }
     field := TextField {
-        x: 28px; width: min(440px, parent.width - (tight ? 160px : 300px));
+        x: 28px; width: min(440px, parent.width - (tight ? 290px : 430px));
         lead: 28px;
         background: Theme.surface;
         placeholder: L.t("Поиск: настройки, сайты, стратегии", "Search settings, sites, strategies");
@@ -36,7 +38,7 @@ export component Header inherits Rectangle {
     changed picked => { if picked { root.done(); picked = false; } }
     in-out property <bool> picked;
     theme := IconButton {
-        x: parent.width - 64px;
+        x: parent.width - 188px;
         icon: Theme.light
             ? "M12 8a4 4 0 1 0 0 8a4 4 0 1 0 0-8z M12 2v2 M12 20v2 M4.9 4.9l1.4 1.4 M17.7 17.7l1.4 1.4 M2 12h2 M20 12h2 M4.9 19.1l1.4-1.4 M17.7 6.3l1.4-1.4"
             : "M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z";

@@ -778,6 +778,15 @@ impl WinitWindowAdapter {
         #[cfg(target_os = "windows")]
         subclass_window_for_transparent_erase(&winit_window, self.self_weak.clone());
 
+        // ZapretGUI: the app draws the title bar itself and has to know the window before it is shown.
+        #[cfg(target_os = "windows")]
+        if let Some(created) = crate::WINDOW_CREATED.get()
+            && let Ok(handle) = winit::raw_window_handle::HasWindowHandle::window_handle(&winit_window)
+            && let winit::raw_window_handle::RawWindowHandle::Win32(h) = handle.as_raw()
+        {
+            created(h.hwnd.get());
+        }
+
         // Push the host shell's color scheme and accent color to the SlintContext.
         // With `xdg_desktop_settings` the backend-wide portal watcher (spawned in
         // `Backend::bind_context`) is responsible for that; we only echo the

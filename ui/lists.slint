@@ -64,11 +64,32 @@ component ListRow inherits Press {
     Icon { x: parent.width - 32px; width: 16px; height: 16px; commands: "M9 18l6-6-6-6"; }
 }
 
+component MyLists inherits VerticalLayout {
+    spacing: 10px; alignment: start;
+    Label { text: L.t("Мои списки", "My lists"); font-size: 13px; color: Theme.muted; height: 24px; }
+    ListRow { name: L.t("Мои домены", "My domains"); hint: L.t("эти сайты тоже идут через обход", "these sites also go through the bypass"); clicked => { Lists.open(0); } }
+    ListRow { name: L.t("Исключения", "Exclusions"); hint: L.t("эти сайты обход не трогает", "the bypass leaves these sites alone"); clicked => { Lists.open(1); } }
+    ListRow { name: L.t("IP-исключения", "IP exclusions"); hint: L.t("эти IP-адреса обход не трогает", "the bypass leaves these IPs alone"); clicked => { Lists.open(2); } }
+    ListRow { name: L.t("Добавить сайт из буфера обмена", "Add a site from the clipboard"); hint: L.t("скопируйте адрес сайта и нажмите — он попадёт в «Мои домены»", "copy a site address and click — it goes to My domains"); enabled: !Home.busy; clicked => { Lists.paste(); } }
+}
+
+component OtherLists inherits VerticalLayout {
+    spacing: 10px; alignment: start;
+    Label { text: L.t("Другое", "Other"); font-size: 13px; color: Theme.muted; height: 24px; }
+    ListRow { name: L.t("Сайты для проверки", "Test sites"); hint: L.t("их открывает подбор стратегии", "the strategy test opens them"); clicked => { Lists.open(3); } }
+    ListRow {
+        name: Lists.fetching ? L.t("Скачиваю список IPSet…", "Downloading the IPSet list…") : L.t("Обновить список IPSet", "Update IPSet list");
+        hint: L.t("свежий список адресов от Flowseal  ·  сейчас IPSet: ", "a fresh address list from Flowseal  ·  IPSet now: ") + Lists.ipset;
+        enabled: !Lists.fetching && !Home.busy; clicked => { Lists.fetch(); }
+    }
+}
+
 export component ListsPage inherits Rectangle {
     Flickable {
+        x: 0; y: 0; width: root.width; height: root.height;
         content-height: box.preferred-height;
         box := VerticalLayout {
-            x: 0; width: min(root.width, 1120px);
+            x: 0; width: root.width;
             padding: 28px; spacing: 10px; alignment: start;
             Label { text: L.t("Сайты и списки", "Sites and lists"); font-size: 23px; font-weight: 600; height: 34px; }
             Label { text: L.t("Какие сайты идут через обход, а какие нет.", "Which sites go through the bypass and which don't."); font-size: 13px; color: Theme.muted; }
@@ -85,17 +106,12 @@ export component ListsPage inherits Rectangle {
                     if Lists.can-add : HorizontalLayout { alignment: start; Pill { text: L.t("Добавить в «Мои домены»", "Add to My domains"); quiet: true; enabled: !Home.busy; clicked => { Lists.add-checked(); } } }
                 }
             }
-            Label { text: L.t("Мои списки", "My lists"); font-size: 13px; color: Theme.muted; height: 24px; }
-            ListRow { name: L.t("Мои домены", "My domains"); hint: L.t("эти сайты тоже идут через обход", "these sites also go through the bypass"); clicked => { Lists.open(0); } }
-            ListRow { name: L.t("Исключения", "Exclusions"); hint: L.t("эти сайты обход не трогает", "the bypass leaves these sites alone"); clicked => { Lists.open(1); } }
-            ListRow { name: L.t("IP-исключения", "IP exclusions"); hint: L.t("эти IP-адреса обход не трогает", "the bypass leaves these IPs alone"); clicked => { Lists.open(2); } }
-            ListRow { name: L.t("Добавить сайт из буфера обмена", "Add a site from the clipboard"); hint: L.t("скопируйте адрес сайта и нажмите — он попадёт в «Мои домены»", "copy a site address and click — it goes to My domains"); enabled: !Home.busy; clicked => { Lists.paste(); } }
-            Label { text: L.t("Другое", "Other"); font-size: 13px; color: Theme.muted; height: 24px; }
-            ListRow { name: L.t("Сайты для проверки", "Test sites"); hint: L.t("их открывает подбор стратегии", "the strategy test opens them"); clicked => { Lists.open(3); } }
-            ListRow {
-                name: Lists.fetching ? L.t("Скачиваю список IPSet…", "Downloading the IPSet list…") : L.t("Обновить список IPSet", "Update IPSet list");
-                hint: L.t("свежий список адресов от Flowseal  ·  сейчас IPSet: ", "a fresh address list from Flowseal  ·  IPSet now: ") + Lists.ipset;
-                enabled: !Lists.fetching && !Home.busy; clicked => { Lists.fetch(); }
+            if root.width < 1240px : MyLists { }
+            if root.width < 1240px : OtherLists { }
+            if root.width >= 1240px : HorizontalLayout {
+                spacing: 16px;
+                MyLists { width: (root.width - 72px) / 2; }
+                OtherLists { width: (root.width - 72px) / 2; }
             }
         }
     }

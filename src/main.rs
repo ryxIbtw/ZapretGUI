@@ -40,6 +40,7 @@ slint::include_modules!();
 fn main() {
     use windows_sys::Win32::UI::HiDpi::*;
     unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    let _ = i_slint_backend_winit::WINDOW_CREATED.set(hooks::attach);
     i_slint_renderer_software::LCD_TEXT.store(sys::lcd_text(), std::sync::atomic::Ordering::Relaxed);
     let args: Vec<String> = std::env::args().skip(1).collect();
     let has = |a: &str| args.iter().any(|x| x == a);
@@ -189,6 +190,7 @@ fn show_window(palette: &Colors, first: Option<&str>) -> Result<(), slint::Platf
     look::set_theme(&ui.global::<Theme>(), palette);
     ui.global::<L>().set_en(lang::is_en());
     engine::attach(&ui);
+    hooks::connect(&ui);
     engine::with_prefs(|p| look::restore_size(&ui, p));
     if let Some(note) = first {
         welcome::connect(&ui, note);
@@ -204,7 +206,7 @@ fn show_window(palette: &Colors, first: Option<&str>) -> Result<(), slint::Platf
     // само окно появляется, только когда заработает цикл событий
     slint::Timer::single_shot(std::time::Duration::from_millis(10), || {
         shell::window_icon(tray::window_handle());
-        hooks::attach(tray::window_handle());
+        hooks::sync();
     });
     // первый кадр изредка теряется, пока Windows показывает окно, и оно остаётся белым — рисуем ещё раз
     for ms in [30, 200] {

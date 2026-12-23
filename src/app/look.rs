@@ -100,7 +100,9 @@ pub fn restore_size(ui: &MainWindow, prefs: &Prefs) {
     if w.is_maximized() != (max && !shown) {
         w.set_maximized(max && !shown);
     }
-    w.set_size(slint::PhysicalSize::new(width as u32, height as u32));
+    // библиотека окон прибавит высоту заголовка, которого у нас нет
+    let title = super::hooks::title_height((dpi * 96.0) as u32);
+    w.set_size(slint::PhysicalSize::new(width as u32, (height - title) as u32));
     if shown && max {
         w.set_maximized(true); // у показанного наоборот: новый размер отменяет развёрнутость
     }
