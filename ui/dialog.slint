@@ -77,6 +77,48 @@ export component WelcomeBox inherits Message {
     accept-it => { if !Welcome.busy { Welcome.press(Welcome.buttons.length - 1); } }
 }
 
+export struct StepItem { title: string, text: string, button: string }
+
+// Ни одна стратегия не подошла: что попробовать дальше.
+export global Steps {
+    in property <bool> open;
+    in property <[StepItem]> items;
+    in property <bool> busy;
+    callback press(int);
+    callback again();
+    callback close();
+}
+
+export component StepsBox inherits Modal {
+    wide: 600px; tall: box.preferred-height;
+    cancel => { Steps.close(); }
+    Flickable {
+        x: 0; y: 0; width: parent.width; height: parent.height;
+        content-height: box.preferred-height;
+        box := VerticalLayout {
+            x: 0; y: 0; width: min(root.wide, root.width - 40px);
+            padding: 20px; spacing: 14px;
+            Label { text: L.t("Ни одна стратегия не подошла", "No strategy worked"); font-size: 18px; font-weight: 600; height: 26px; }
+            Label { text: L.t("Попробуйте по порядку и повторите подбор.", "Try these in order and test again."); color: Theme.muted; wrap: word-wrap; }
+            for s[i] in Steps.items : HorizontalLayout {
+                spacing: 12px;
+                VerticalLayout { alignment: start; Label { width: 18px; height: 20px; text: i + 1; font-weight: 600; color: Theme.accent; horizontal-alignment: center; } }
+                VerticalLayout {
+                    horizontal-stretch: 1; alignment: start; spacing: 2px;
+                    Label { text: s.title; wrap: word-wrap; }
+                    Label { text: s.text; font-size: 13px; color: Theme.muted; wrap: word-wrap; }
+                }
+                if s.button != "" : VerticalLayout { alignment: center; Pill { text: s.button; quiet: true; enabled: !Steps.busy; clicked => { Steps.press(i); } } }
+            }
+            HorizontalLayout {
+                alignment: end; spacing: 8px;
+                Pill { text: L.t("Закрыть", "Close"); quiet: true; clicked => { Steps.close(); } }
+                Pill { text: L.t("Повторить подбор", "Test again"); enabled: !Steps.busy; clicked => { Steps.again(); } }
+            }
+        }
+    }
+}
+
 component Tip inherits HorizontalLayout {
     in property <string> number;
     in property <string> title;

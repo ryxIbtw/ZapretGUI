@@ -68,6 +68,29 @@ fn no_russian_words() {
         clean(k.hint());
         clean(k.placeholder());
     }
+    // не запустился обход, потому что не хватает файлов; ни одна стратегия не подошла
+    c.toggle();
+    c.finished(now, Err("x".into()), &Seen::default());
+    let d = c.dialog().unwrap().clone();
+    d.buttons.iter().for_each(|b| clean(b));
+    clean(&(d.title + &d.text));
+    c.answer(now, 0);
+    c.open_setup(now);
+    c.setup_checked(PickCheck { curl: true, ..Default::default() });
+    c.start_pick();
+    c.picked(now, Picked::default(), &Seen::default(), true);
+    for s in c.steps().unwrap() {
+        clean(&s.title);
+        clean(&s.text);
+        clean(s.button);
+    }
+    c.close_steps();
+    use zcore::net::Stop;
+    for stop in [Stop::Name, Stop::Local, Stop::Address, Stop::Answer] {
+        c.check_site("shop.com");
+        c.probed(None, Some(stop));
+        clean(&c.site_check().unwrap().text.text);
+    }
     let h = c.headline();
     clean(&h.title);
     clean(&h.sub);

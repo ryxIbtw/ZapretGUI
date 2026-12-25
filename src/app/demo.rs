@@ -7,6 +7,7 @@ use std::time::Duration;
 use zcore::control::{self, Job, JobDone, OffProbe, PickCheck, Seen, Sites, Target};
 use zcore::diag::{self, Fix, HostsDiff, Item, Level};
 use zcore::flow_test::{self, Bypass, Event, Mode, Outcome, pick_with};
+use zcore::net::Stop;
 use zcore::pick::PickResult;
 use zcore::task::Task;
 use zcore::update::{self, Release, Sum, Updated};
@@ -29,6 +30,10 @@ pub fn start(_: &Zapret, strategy: &str, service: bool) -> Result<Option<u32>, S
     }
     *ON.lock().unwrap() = Some((strategy.into(), service));
     Ok((!service).then_some(1))
+}
+
+pub fn timestamps_enabled() -> bool {
+    false
 }
 
 pub fn stop() {
@@ -121,9 +126,14 @@ pub fn clear_discord() -> usize {
 }
 
 /// Сайты с «block» в названии «не открываются», с «broken» — не открываются при включённом обходе.
-pub fn probe_site(url: &str) -> Option<u32> {
+/// У «blockname» нет адреса, «blocklocal» подменён, «blockip» не отвечает.
+pub fn probe_site(url: &str) -> (Option<u32>, Option<Stop>) {
     std::thread::sleep(Duration::from_millis(400));
-    (!url.contains("block") && !url.contains("broken")).then_some(137)
+    if !url.contains("block") && !url.contains("broken") {
+        return (Some(137), None);
+    }
+    let stop = [("blockname", Stop::Name), ("blocklocal", Stop::Local), ("blockip", Stop::Address)].iter().find(|(s, _)| url.contains(s));
+    (None, Some(stop.map_or(Stop::Answer, |s| s.1)))
 }
 
 /// «block» не открывается и без обхода, «broken» открывается только без него.

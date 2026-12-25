@@ -151,7 +151,7 @@ fn check_a_site_and_add_it() {
     assert!(f.c.site_check().unwrap().text.text.contains("не похоже") && f.c.effects().is_empty());
     f.c.check_site("blocked.com/path?token=1");
     assert_eq!(f.c.effects(), [Effect::Probe("https://blocked.com/path".into())]);
-    f.c.probed(None);
+    f.c.probed(None, None);
     assert_eq!(f.c.site_check().unwrap().result, Some(None));
     f.c.add_checked_site(f.now, EditKind::Domains);
     assert_eq!(f.starts(), ["general"]);
@@ -162,8 +162,53 @@ fn check_a_site_and_add_it() {
     assert_eq!(probes(f.c.effects()), 0);
     f.c.tick(f.now.add_secs(11), &f.seen, || false);
     assert_eq!(probes(f.c.effects()), 1);
-    f.c.probed(Some(90));
+    f.c.probed(Some(90), None);
     assert!(f.c.site_check().unwrap().text.text.contains("открывается · 90 мс"));
+}
+
+/// Совет зависит от того, где сайт остановился.
+#[test]
+fn site_advice_fits_the_stop() {
+    use zcore::net::Stop;
+    let mut f = Fake::new("stop", "RunPid=7/RunStrategy=general", true);
+    fs::write(f.dir.join(r"lists\list-general.txt"), "known.com\r\n").unwrap();
+    let ask = |f: &mut Fake, site: &str, stop| {
+        f.c.check_site(site);
+        f.c.probed(None, Some(stop));
+        let s = f.c.site_check().unwrap();
+        (s.text.text.clone(), s.can_add, s.can_try_off)
+    };
+    for (stop, part, add, off) in [
+        (Stop::Name, "опечатки", false, false),
+        (Stop::Local, "hosts", false, false),
+        (Stop::Address, "сервер сайта не отвечает", false, true),
+        (Stop::Answer, "Добавьте сайт в «Мои домены»", true, true),
+    ] {
+        let (text, can_add, can_off) = ask(&mut f, "shop.com", stop);
+        assert!(text.starts_with("shop.com") && text.contains(part), "{text}");
+        assert_eq!((can_add, can_off), (add, off), "{stop:?}");
+    }
+    let (text, add, _) = ask(&mut f, "www.known.com", Stop::Answer);
+    assert!(text.contains("уже обрабатывает") && !add, "{text}");
+    // и без обхода сервер молчит — «Мои домены» не советовать
+    ask(&mut f, "shop.com", Stop::Address);
+    f.c.try_without_bypass();
+    f.c.probed_off(f.now, &OffProbe::default(), Ok(Some(7)), &f.seen);
+    let s = f.c.site_check().unwrap();
+    assert!(s.text.text.contains("сервер сайта не отвечает") && !s.can_add, "{}", s.text.text);
+
+    // нет интернета или работает VPN — этап ничего не значит
+    let sites = |net, fake: Option<&str>| Sites { ms: vec![None; 6], net, fake: fake.map(Into::into), ..Default::default() };
+    f.c.check_now();
+    f.c.checked(f.now, sites(false, None)); // начата до переключения и не считается
+    f.c.check_now();
+    f.c.checked(f.now, sites(false, None));
+    let (text, add, _) = ask(&mut f, "shop.com", Stop::Name);
+    assert!(text.contains("нет интернета") && !add, "{text}");
+    f.c.check_now();
+    f.c.checked(f.now, sites(true, Some("youtube.com → 198.18.0.1")));
+    let (text, ..) = ask(&mut f, "shop.com", Stop::Name);
+    assert!(!text.contains("опечатки"), "{text}");
 }
 
 /// Обход возвращается всегда: сайт открылся или нет, включился обход с первого раза или с третьего.
@@ -203,7 +248,7 @@ fn site_without_bypass() {
     // спросить про сайт и дождаться ответа; stop — чем закончилась проверка без обхода
     let ask = |f: &mut Fake, site: &str, p: OffProbe| {
         f.c.check_site(site);
-        f.c.probed(None);
+        f.c.probed(None, None);
         assert!(f.c.site_check().unwrap().can_try_off, "{site}");
         f.c.effects();
         f.c.try_without_bypass();
@@ -242,14 +287,14 @@ fn site_without_bypass() {
     f.up();
     f.c.tick(f.now.add_secs(11), &f.seen, || false);
     assert!(f.c.effects().contains(&Effect::Probe("https://shop.com".into())));
-    f.c.probed(None);
+    f.c.probed(None, None);
     let s = f.c.site_check().unwrap();
     assert!(s.text.text.contains("уже стоит в исключениях") && !s.can_try_off, "не советовать убрать то, что сами добавили: {}", s.text.text);
 
     // обход не включился обратно: сказано прямо, дальше его поднимает сторож
     let mut f = start("off-fail", "");
     f.c.check_site("shop.com");
-    f.c.probed(None);
+    f.c.probed(None, None);
     f.c.try_without_bypass();
     f.seen.pids.clear();
     f.c.probed_off(f.now, &off(Some(50), None), Err("ошибка".into()), &f.seen);
@@ -261,7 +306,7 @@ fn site_without_bypass() {
     // до выключения дело не дошло: обход работает, как работал
     let mut f = start("off-early", "");
     f.c.check_site("shop.com");
-    f.c.probed(None);
+    f.c.probed(None, None);
     f.c.try_without_bypass();
     f.c.probed_off(f.now, &off(None, None), Err("нет файла".into()), &f.seen);
     assert!(f.c.running() && !f.c.busy());
@@ -271,7 +316,7 @@ fn site_without_bypass() {
     for (name, ini, on) in [("off-off", "", false), ("off-unknown", "RunPid=1", true)] {
         let mut f = Fake::new(name, ini, on);
         f.c.check_site("shop.com");
-        f.c.probed(None);
+        f.c.probed(None, None);
         assert!(!f.c.site_check().unwrap().can_try_off, "{name}");
     }
 }
@@ -294,13 +339,13 @@ fn excluded_sites_are_explained() {
     ] {
         f.c.check_site(site);
         assert!(!f.c.site_check().unwrap().can_add, "{site}: ещё проверяется");
-        f.c.probed(None);
+        f.c.probed(None, None);
         let s = f.c.site_check().unwrap();
         assert!(s.text.text.contains(why), "{site}: {}", s.text.text);
         assert_eq!(s.can_add, add, "{site}");
     }
     f.c.check_site("twitch.tv");
-    f.c.probed(Some(50));
+    f.c.probed(Some(50), None);
     assert!(!f.c.site_check().unwrap().text.text.contains("исключениях"), "сайт открылся — объяснять нечего");
     f.c.effects();
 
@@ -361,6 +406,18 @@ fn services_programs_and_profiles() {
     assert_eq!((f.c.selected.as_str(), f.c.prefs.get_or("PrevStrategy", "").as_str()), ("general (ALT)", "general"));
     assert!(f.starts().is_empty(), "обход был выключен — сам не включается");
     assert_eq!(f.c.prev_strategy().as_deref(), Some("general"));
+
+    // поменяли стратегию или фильтр — профиль уже не тот, вернули — снова он
+    let name = f.c.profiles()[0].name.clone();
+    assert_eq!(f.c.current_profile(), Some(name.clone()));
+    f.c.select("general");
+    assert_eq!(f.c.current_profile(), None);
+    f.c.select("general (ALT)");
+    assert_eq!(f.c.current_profile(), Some(name.clone()));
+    f.c.choose(Tile::Game, 1);
+    assert_eq!(f.c.current_profile(), None);
+    f.c.choose(Tile::Game, 0);
+    assert_eq!(f.c.current_profile(), Some(name));
 }
 
 #[test]

@@ -1,5 +1,5 @@
 //! Окна и ярлыки проводника Windows: выбор папки, ярлык, Корзина, версия файла, значок окна.
-use super::sys::wide;
+use super::sys::{from_wide, wide};
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
@@ -34,6 +34,15 @@ impl Com {
         unsafe {
             let f: unsafe extern "system" fn(*mut c_void, A, B) -> HRESULT = std::mem::transmute(self.method(n));
             f(self.0, a, b) == S_OK
+        }
+    }
+}
+
+impl Com {
+    fn call4<A, B, C, D>(&self, n: usize, a: A, b: B, c: C, d: D) -> bool {
+        unsafe {
+            let f: unsafe extern "system" fn(*mut c_void, A, B, C, D) -> HRESULT = std::mem::transmute(self.method(n));
+            f(self.0, a, b, c, d) == S_OK
         }
     }
 }
@@ -115,12 +124,36 @@ pub fn shortcut(lnk: &Path, exe: &Path) -> bool {
     .is_some()
 }
 
+/// Куда ведёт ярлык.
+pub fn shortcut_target(lnk: &Path) -> Option<PathBuf> {
+    let lnk = wide(&lnk.to_string_lossy());
+    in_com(move || {
+        let l = Com::new(&SHELL_LINK, &ISHELL_LINK)?;
+        let (mut file, id): (*mut c_void, GUID) = (null_mut(), IPERSIST_FILE);
+        if !l.call2(0, &raw const id, &raw mut file) || file.is_null() {
+            return None;
+        }
+        if !Com(file).call2(5, lnk.as_ptr(), 0u32) {
+            return None; // Load
+        }
+        let mut path = [0u16; 1024];
+        let found: *mut c_void = null_mut();
+        l.call4(3, path.as_mut_ptr(), path.len() as i32, found, 0u32).then(|| from_wide(&path).into()) // GetPath
+    })
+}
+
+const SHORTCUT: &str = "Zapret GUI.lnk";
+
+/// Рабочий стол и меню «Пуск».
+fn shortcut_places() -> [Option<PathBuf>; 2] {
+    use windows_sys::Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_Programs};
+    [FOLDERID_Desktop, FOLDERID_Programs].map(|id| known_folder(&id).map(|d| d.join(SHORTCUT)))
+}
+
 /// Ярлыки на рабочем столе и в меню «Пуск».
 pub fn shortcuts(exe: &Path) -> Result<(), String> {
-    use windows_sys::Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_Programs};
-    for id in [FOLDERID_Desktop, FOLDERID_Programs] {
-        let dir = known_folder(&id).ok_or("SHGetKnownFolderPath")?;
-        let lnk = dir.join("Zapret GUI.lnk");
+    for lnk in shortcut_places() {
+        let lnk = lnk.ok_or("SHGetKnownFolderPath")?;
         if !shortcut(&lnk, exe) {
             return Err(lnk.display().to_string());
         }
@@ -128,6 +161,19 @@ pub fn shortcuts(exe: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Убирает то, что создал `shortcuts`.
+pub fn remove_shortcuts(exe: &Path) -> Result<(), String> {
+    shortcut_places().into_iter().flatten().try_for_each(|lnk| remove_shortcut(&lnk, exe).map(drop))
+}
+
+/// Удаляет ярлык, только если он ведёт на эту программу: другой с тем же названием — чужой. true — удалён.
+pub fn remove_shortcut(lnk: &Path, exe: &Path) -> Result<bool, String> {
+    let real = |p: &Path| p.canonicalize().ok();
+    if !lnk.is_file() || !shortcut_target(lnk).is_some_and(|to| real(&to).is_some_and(|to| Some(to) == real(exe))) {
+        return Ok(false);
+    }
+    std::fs::remove_file(lnk).map(|()| true).map_err(|e| format!("{}: {e}", lnk.display()))
+}
 fn known_folder(id: &GUID) -> Option<PathBuf> {
     use windows_sys::Win32::UI::Shell::SHGetKnownFolderPath;
     unsafe {

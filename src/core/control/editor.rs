@@ -2,6 +2,7 @@
 use super::*;
 use crate::flow_test::{load_targets, save_targets};
 use crate::list_file::{Excluded, UserList, domains_in, normalize, site_url};
+use crate::net::Stop;
 use crate::profile::{self, Profile};
 use crate::tf;
 use std::path::PathBuf;
@@ -11,6 +12,30 @@ const EXCLUDED_YET_BROKEN: Text = Text(
     " без обхода открывается, а с ним нет, хотя уже стоит в исключениях. Выключите игровой фильтр и IPSet или смените стратегию.",
     " opens without the bypass but not with it, although it is already excluded. Turn the game filter and IPSet off or switch the strategy.",
 );
+
+const NO_SERVER_OFF: Text = Text(
+    " не открывается и без обхода: сервер сайта не отвечает. Похоже, он не работает или закрыт по адресу — «Мои домены» и другая стратегия вряд ли помогут.",
+    " doesn't open without the bypass either: its server doesn't respond. It seems to be down or blocked by address — My domains and another strategy are unlikely to help.",
+);
+
+/// Сайт остановился там, где обход не помощник. None — страницу не отдал сервер, и обход может помочь.
+fn stop_text(stop: Stop) -> Option<&'static str> {
+    Some(match stop {
+        Stop::Name => t(
+            ": такой адрес не нашёлся. Проверьте, нет ли опечатки. Если адрес верный, похоже, мешает DNS — включите защищённый DNS в браузере или в Windows.",
+            ": no such address was found. Check for typos. If the address is right, DNS seems to be the cause — turn on secure DNS in the browser or in Windows.",
+        ),
+        Stop::Local => t(
+            " не открывается: его адрес ведёт на этот же компьютер. Похоже, сайт закрыт в файле hosts или через DNS. Обход тут не поможет.",
+            " doesn't open: its address points to this very computer. The site seems to be blocked in the hosts file or by DNS. The bypass won't help here.",
+        ),
+        Stop::Address => t(
+            " не открывается: сервер сайта не отвечает. Похоже, он не работает или закрыт по адресу — «Мои домены» и другая стратегия вряд ли помогут.",
+            " doesn't open: its server doesn't respond. It seems to be down or blocked by address — My domains and another strategy are unlikely to help.",
+        ),
+        Stop::Answer => return None,
+    })
+}
 
 /// Больше строк в окне сразу не показывается: рисовать тысячи незачем, для них есть поиск.
 pub const SHOWN: usize = 200;
@@ -117,6 +142,8 @@ pub struct SiteCheck {
     pub can_exclude: bool,
     /// Уже известно, что без обхода сайт открывается.
     opens_off: bool,
+    /// Где он остановился, если не открылся.
+    stop: Option<Stop>,
     recheck: Option<Dt>,
 }
 
@@ -233,7 +260,7 @@ impl Control {
             let line = |(index, s): (usize, &String)| EditLine { index, text: s.clone(), sub: String::new(), on: false };
             return e.list.items.iter().enumerate().rev().filter(|(_, s)| hit(s)).take(SHOWN).map(line).collect();
         }
-        let current = if e.kind == EditKind::Profiles { self.prefs.get_or("Profile", "") } else { String::new() };
+        let current = if e.kind == EditKind::Profiles { self.current_profile().unwrap_or_default() } else { String::new() };
         let all = e.pairs.iter().enumerate().filter(|(_, (a, b))| hit(a) || hit(b));
         all.map(|(index, (a, b))| EditLine { index, text: a.clone(), sub: b.clone(), on: !current.is_empty() && *a == current }).collect()
     }
@@ -531,6 +558,20 @@ impl Control {
         profile::load(&self.prefs.get_or("Profiles", ""), &self.prefs.get_or("ProfilesWs", ""))
     }
 
+    /// Какой профиль сейчас действует. Поменяли стратегию или фильтр — уже никакой, вернули как было — снова он.
+    pub fn current_profile(&self) -> Option<String> {
+        let name = self.prefs.get("Profile").filter(|n| !n.is_empty())?;
+        let p = self.profiles().into_iter().find(|p| p.name == name)?;
+        // подбор DPI сам ненадолго меняет IPSet
+        (self.is_picking() || self.same_as_now(&p)).then_some(name)
+    }
+
+    /// Всё, что запоминает профиль, сейчас такое же.
+    pub(super) fn same_as_now(&self, p: &Profile) -> bool {
+        let same_ws = !self.z.has_ws() || p.ws == self.z.ws_mode() || !self.z.ws_modes().iter().any(|m| m.name == p.ws);
+        p.strategy == self.selected && p.game == self.z.game().mode.name() && p.ipset == self.z.ipset_mode().name() && same_ws
+    }
+
     fn save_profiles(&mut self, list: &[Profile]) {
         self.save("Profiles", &profile::save_main(list));
         self.save("ProfilesWs", &profile::save_ws(list));
@@ -617,7 +658,7 @@ impl Control {
             return;
         }
         let wrong = || cell(t("Это не похоже на адрес сайта", "This doesn't look like a site address"), Tone::Danger);
-        let mut s = SiteCheck { host: String::new(), url: String::new(), busy: false, result: None, text: wrong(), can_add: false, can_try_off: false, can_exclude: false, opens_off: false, recheck: None };
+        let mut s = SiteCheck { host: String::new(), url: String::new(), busy: false, result: None, text: wrong(), can_add: false, can_try_off: false, can_exclude: false, opens_off: false, stop: None, recheck: None };
         if let Some((url, host)) = site_url(text) {
             s.url = url.split(['?', '#']).next().unwrap_or_default().into(); // в запросе могут быть личные данные
             s.host = host;
@@ -629,14 +670,17 @@ impl Control {
 
     fn probe_site(&mut self) {
         let Some(s) = &mut self.site_check else { return };
-        (s.busy, s.result, s.recheck) = (true, None, None);
+        (s.busy, s.result, s.recheck, s.stop) = (true, None, None, None);
         (s.can_add, s.can_try_off, s.can_exclude) = (false, false, false);
         s.text = cell(format!("{}{}…", t("Проверяю ", "Checking "), s.host), Tone::Muted);
         self.out.push(Effect::Probe(s.url.clone()));
     }
 
-    pub fn probed(&mut self, ms: Option<u32>) {
+    /// stop — где сайт остановился, если не открылся.
+    pub fn probed(&mut self, ms: Option<u32>, stop: Option<Stop>) {
         let vpn = self.vpn.is_some();
+        let offline = self.fresh().is_some_and(|s| !s.net);
+        let stop = stop.filter(|_| ms.is_none() && !vpn && !offline); // через VPN и без интернета это ни о чём не говорит
         let Some(host) = self.site_check.as_ref().map(|s| s.host.clone()) else { return };
         let (zapret, own) = self.exclusions();
         let excluded = match ms {
@@ -645,10 +689,12 @@ impl Control {
             None if own.has(&host) => Some(t("сайт есть в ваших «Исключениях», уберите его оттуда", "the site is in your Exclusions, remove it there")),
             None => None,
         };
-        let can_try = self.can_try_off();
+        let (can_try, covered, running) = (self.can_try_off(), self.covered(&host), self.running);
         let Some(s) = &mut self.site_check else { return };
-        (s.busy, s.result, s.can_add) = (false, Some(ms), ms.is_none() && excluded.is_none());
-        s.can_try_off = ms.is_none() && can_try;
+        let curable = matches!(stop, None | Some(Stop::Answer)) && !offline;
+        (s.busy, s.result, s.stop, s.can_add) = (false, Some(ms), stop, ms.is_none() && excluded.is_none() && curable && !covered);
+        // найти адрес сайта обход не мешает и не помогает
+        s.can_try_off = ms.is_none() && can_try && !matches!(stop, Some(Stop::Name | Stop::Local));
         if ms.is_none() && s.opens_off && excluded.is_some() {
             // исключение только что добавили по нашему же совету
             (s.can_try_off, s.text) = (false, cell(format!("{}{}", s.host, EXCLUDED_YET_BROKEN.get()), Tone::Danger));
@@ -659,20 +705,36 @@ impl Control {
                 let via = if vpn { t(". Проверка шла через VPN, обход тут ни при чём", ". The check went through a VPN, not the bypass") } else { "" };
                 cell(format!("{}{}{ms}{}{via}", s.host, t(" открывается · ", " opens · "), t(" мс", " ms")), if vpn { Tone::Warn } else { Tone::Good })
             }
+            None if offline => cell(format!("{}{}", s.host, t(" не открывается: похоже, нет интернета.", " doesn't open: there seems to be no internet.")), Tone::Danger),
+            None if let Some(why) = stop.and_then(stop_text) => cell(format!("{}{why}", s.host), Tone::Danger),
             None if let Some(why) = excluded => {
                 cell(format!("{}{}{why}.", s.host, t(" не открывается. «Мои домены» не помогут: ", " doesn't open. My domains won't help: ")), Tone::Danger)
             }
             None => cell(
-                format!("{}{}", s.host, t(
-                    " не открывается. Если сайт заблокирован, добавьте его в «Мои домены».",
-                    " doesn't open. If it is blocked, add it to My domains.",
-                )),
+                format!("{}{}{}", s.host,
+                    if stop.is_some() {
+                        t(" не открывается: сервер отвечает, а страница не приходит. Похоже на блокировку.", " doesn't open: the server responds, but the page doesn't load. This looks like blocking.")
+                    } else {
+                        t(" не открывается.", " doesn't open.")
+                    },
+                    match (covered, running) {
+                        (true, true) => t(" Обход этот сайт уже обрабатывает — попробуйте другую стратегию.", " The bypass already handles this site — try another strategy."),
+                        (true, false) => t(" Включите обход и проверьте ещё раз.", " Turn the bypass on and check again."),
+                        (false, _) if stop.is_some() => t(" Добавьте сайт в «Мои домены».", " Add the site to My domains."),
+                        _ => t(" Если сайт заблокирован, добавьте его в «Мои домены».", " If it is blocked, add it to My domains."),
+                    },
+                ),
                 Tone::Danger,
             ),
         };
     }
 
     // ---------- тот же сайт без обхода ----------
+
+    /// Сайт уже есть в списках обхода.
+    fn covered(&self, host: &str) -> bool {
+        [EditKind::Domains.file(), "list-general.txt", "list-google.txt"].iter().any(|f| Excluded::load(&self.z.lists.join(f)).has(host))
+    }
 
     /// Обход включён, и известно, что именно включать обратно; через VPN ответ ничего не скажет.
     fn can_try_off(&self) -> bool {
@@ -712,7 +774,7 @@ impl Control {
         }
         let Some(host) = self.site_check.as_ref().map(|s| s.host.clone()) else { return };
         let (zapret, own) = self.exclusions();
-        let covered = || [EditKind::Domains.file(), "list-general.txt", "list-google.txt"].iter().any(|f| Excluded::load(&self.z.lists.join(f)).has(&host));
+        let no_server = self.site_check.as_ref().is_some_and(|s| s.stop == Some(Stop::Address));
         let (mut add, mut exclude) = (false, false);
         let (mut text, mut tone) = match (p.ms, p.again) {
             _ if error.is_some() && self.running => {
@@ -732,12 +794,13 @@ impl Control {
                 exclude = true;
                 (host.clone() + t(" без обхода открывается, а с ним нет. Добавьте его в «Исключения».", " opens without the bypass but not with it. Add it to Exclusions."), Tone::Warn)
             }
+            (None, _) if no_server => (host.clone() + NO_SERVER_OFF.get(), Tone::Danger),
             (None, _) => {
                 let what = if zapret.has(&host) {
                     format!("{}{}.", t("«Мои домены» не помогут: ", "My domains won't help: "), IN_ZAPRET.get())
                 } else if own.has(&host) {
                     t("Уберите его из «Исключений», чтобы обход попробовал его открыть.", "Remove it from Exclusions so the bypass can try to open it.").into()
-                } else if covered() {
+                } else if self.covered(&host) {
                     t("Обход его уже обрабатывает — попробуйте другую стратегию.", "The bypass already handles it — try another strategy.").into()
                 } else {
                     add = true;

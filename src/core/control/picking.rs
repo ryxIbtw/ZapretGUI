@@ -285,7 +285,7 @@ impl Control {
 
     /// Поверх страницы ничего не открыто: окно можно убрать, ничего не потеряв.
     pub fn nothing_open(&self) -> bool {
-        self.setup.is_none() && self.editor.is_none() && self.prompt.is_none() && self.results.is_none() && self.dialog().is_none()
+        self.setup.is_none() && self.editor.is_none() && self.prompt.is_none() && self.results.is_none() && self.steps.is_none() && self.dialog().is_none()
     }
 
     pub fn setup_checked(&mut self, check: PickCheck) {
@@ -554,11 +554,11 @@ impl Control {
                 if partial {
                     self.say(t("Подбор остановлен", "Testing stopped"), false);
                 } else {
-                    self.say(t("Рабочая стратегия не найдена — запустите диагностику", "No working strategy found — run diagnostics"), true);
+                    self.nothing_helped(r.ranked.len(), r.via_vpn);
                 }
             }
             if !visible && !partial {
-                self.notify(Notice::Warning, t("Подбор закончен", "Strategy test finished"), t("Рабочая стратегия не найдена.", "No working strategy found."));
+                self.notify(Notice::Warning, t("Подбор закончен", "Strategy test finished"), t("Рабочая стратегия не найдена. Откройте программу — она подскажет, что делать.", "No working strategy found. Open the app — it will suggest what to do."));
             }
             return self.go_back(back);
         };
@@ -625,6 +625,7 @@ impl Control {
     pub fn window_closed(&mut self) {
         (self.setup, self.editor, self.prompt) = (None, None, None);
         self.window = false;
+        self.steps = None;
         self.drop_dialog();
         self.dismiss_results();
     }

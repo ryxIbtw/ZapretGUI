@@ -36,6 +36,9 @@ impl Fake {
         for s in ["service", "general", "general (ALT)", "general (ALT2)", "general (ALT10)"] {
             fs::write(dir.join(format!("{s}.bat")), "").unwrap();
         }
+        for f in ["service.bat", r"bin\winws.exe", r"bin\WinDivert.dll", r"bin\WinDivert64.sys", r"bin\cygwin1.dll", r"lists\list-general.txt"] {
+            fs::write(dir.join(f), "x").unwrap();
+        }
         fs::write(dir.join("ZapretGUI.ini"), ini.replace('|', "\r\n").replace('/', "|")).unwrap();
         let now = Dt::now().date().add_secs(12 * 3600);
         let prefs = Prefs::open(&dir);
@@ -208,7 +211,7 @@ fn watchdog_retries_failed_restart_and_can_be_off() {
     f.seen.pids.clear();
     f.pass(2);
     f.done(Err("нет драйвера")); // окно с ошибкой не выскакивает
-    assert!(!f.log.iter().any(|e| matches!(e, Effect::Failed(..))));
+    assert!(!f.log.iter().any(|e| matches!(e, Effect::Failed(..) | Effect::NotStarted(..))));
     assert!(!f.pass(4).contains(&start("general")));
     assert!(f.pass(8).contains(&start("general")));
 
@@ -226,8 +229,126 @@ fn failed_start_is_shown() {
     let mut f = Fake::new("fail", "", Seen::default());
     f.c.toggle();
     f.drain();
-    assert_eq!(f.done(Err("причина")), [Effect::Failed("Запуск".into(), "причина".into())]);
+    assert_eq!(f.done(Err("причина")), [Effect::NotStarted("Запуск".into(), "причина".into())]);
     assert!(!f.pass(30).contains(&start("general")), "сам не повторяет");
+}
+
+/// Не хватает файлов: программа называет их, предлагает вернуть и потом включает обход.
+#[test]
+fn lost_files_are_named_and_returned() {
+    let mut f = Fake::new("lost", "", Seen::default());
+    let dll = f.dir.join(r"bin\WinDivert.dll");
+    fs::write(f.dir.join("general.bat"), "start \"z\" \"%BIN%winws.exe\" --hostlist=\"%LISTS%list-google.txt\" --hostlist=\"%LISTS%list-general-user.txt\" --fake=\"%BIN%tls.bin\"\r\n").unwrap();
+    fs::write(f.dir.join(r"bin\tls.bin"), "x").unwrap();
+    fs::remove_file(&dll).unwrap();
+    f.c.window_opened();
+    f.c.toggle();
+    f.drain();
+    assert_eq!(f.done(Err("winws закрылся")), [], "вместо общей ошибки — вопрос про файлы");
+    let d = f.c.dialog().unwrap().clone();
+    assert!(d.text.contains("не хватает файлов") && d.text.contains(r"bin\WinDivert.dll") && d.text.contains(r"lists\list-google.txt"), "{}", d.text);
+    assert!(!d.text.contains("tls.bin") && !d.text.contains("-user.txt") && d.text.contains(f.dir.to_str().unwrap()), "{}", d.text);
+    assert!(f.journal().contains("Не хватает файлов zapret: bin\\WinDivert.dll"));
+    f.c.answer(f.now, 1); // «Скопировать путь» вопрос не закрывает
+    assert!(matches!(&f.drain()[..], [Effect::Copy(path, _)] if *path == f.dir.display().to_string()));
+    f.c.answer(f.now, 2);
+    assert_eq!(f.drain(), [Effect::Job(Job::Restore(false))]);
+    let off = f.seen.clone();
+    f.c.job_done(f.now, JobDone::default(), &off);
+    assert!(f.drain().contains(&start("general")), "файлы вернулись — обход включается");
+    f.up(7);
+
+    // проверка файлов из настроек обход сама не включает
+    f.c.toggle();
+    f.down();
+    f.c.press_setting(Setting::Verify);
+    f.c.answer(f.now, 2);
+    f.c.job_done(f.now, JobDone::default(), &off);
+    assert!(!f.drain().contains(&start("general")));
+
+    // окна нет: уведомление, а вопрос ждёт, пока его откроют
+    f.c.window_closed();
+    f.c.toggle();
+    f.drain();
+    f.done(Err("winws закрылся"));
+    assert_eq!(f.notices(), ["Обход не включился"]);
+    f.c.window_opened();
+    assert!(f.c.dialog().is_some());
+}
+
+#[test]
+fn watchdog_names_lost_files() {
+    let mut f = Fake::new("watch4", "", Seen::default());
+    f.run(GOOD);
+    f.seen.pids.clear();
+    fs::remove_file(f.dir.join(r"bin\winws.exe")).unwrap();
+    for _ in 0..20 {
+        if f.pass(11).contains(&start("general")) {
+            f.done(Err("Не найден bin\\winws.exe"));
+        }
+    }
+    assert_eq!(f.notices().last().unwrap(), "Обход не включился");
+    assert_eq!(f.notices().len(), 4);
+    assert!(f.c.dialog().unwrap().text.contains(r"bin\winws.exe"));
+}
+
+/// Значок не говорит «работает», пока это не показала проверка.
+#[test]
+fn tray_tip_is_honest() {
+    let mut f = Fake::new("tip", "", Seen::default());
+    let tip = |f: &Fake| f.c.tray_tip().lines().next().unwrap().to_string();
+    assert_eq!(tip(&f), "Zapret — выключено");
+    f.c.toggle();
+    f.up(7);
+    assert_eq!(tip(&f), "Zapret — включён, проверяю сайты");
+    f.pass(6);
+    f.sites(GOOD);
+    assert_eq!(tip(&f), "Zapret — работает");
+    f.pass(61);
+    f.sites(NO_YT);
+    assert_eq!(tip(&f), "Zapret — сбой");
+    f.pass(61);
+    f.answer(Sites { ms: vec![None; 6], ..Default::default() });
+    assert_eq!(f.c.tray_tip(), "Zapret — нет интернета\ngeneral");
+    f.pass(61);
+    f.answer(Sites { ms: GOOD.to_vec(), net: true, fake: Some("youtube.com → 198.18.0.1".into()), ..Default::default() });
+    assert_eq!(f.c.tray_tip(), "Zapret — включён, проверки идут через VPN\ngeneral");
+}
+
+/// Про «Обход с Windows» программа спрашивает один раз — когда обход включили и он заработал.
+#[test]
+fn autostart_is_offered_once() {
+    let ask = |name: &str, ini: &str, ms| {
+        let mut f = Fake::new(name, &format!("WelcomeShown=1|{ini}"), Seen::default());
+        f.c.window_opened();
+        f.run(ms);
+        f
+    };
+    let mut f = ask("auto1", "", GOOD);
+    assert_eq!(f.c.dialog().unwrap().title, "Обход с Windows");
+    f.c.answer(f.now, 0);
+    f.c.toggle();
+    f.down();
+    f.run(GOOD);
+    assert!(f.c.dialog().is_none() && !f.c.tile_on(Tile::Autostart), "второй раз не спрашивает");
+
+    let mut f = ask("auto2", "", GOOD);
+    f.c.answer(f.now, 1);
+    assert!(f.drain().contains(&Effect::Start("general".into(), true)) && f.c.tile_on(Tile::Autostart));
+
+    // ещё не заработал — рано; человек уже решил сам — незачем
+    assert!(ask("auto3", "", NO_YT).c.dialog().is_none());
+    assert!(ask("auto4", "Autostart=0", GOOD).c.dialog().is_none());
+    assert!(ask("auto5", "AutoApps=game.exe", GOOD).c.dialog().is_none());
+    // окна нет — спросит в другой раз
+    let mut f = Fake::new("auto6", "WelcomeShown=1", Seen::default());
+    f.run(GOOD);
+    f.c.window_opened();
+    assert!(f.c.dialog().is_none());
+    f.c.toggle();
+    f.down();
+    f.run(GOOD);
+    assert!(f.c.dialog().is_some());
 }
 
 #[test]
@@ -356,6 +477,7 @@ fn vpn_results_are_not_about_bypass() {
     assert_eq!(f.c.selected, "general");
     assert_eq!(f.c.headline().title, "Обход включён");
     assert_eq!(f.journal().matches("Проверки идут через VPN").count(), 1);
+    assert_eq!(f.c.top_banner().unwrap().0.action, Some(BannerAction::Diagnostics));
     f.pass(61);
     f.sites(GOOD);
     assert!(f.c.top_banner().is_none());
@@ -404,6 +526,12 @@ fn auto_recovery_gives_up_for_an_hour() {
     }
     assert_eq!(starts, ["general (ALT)", "general (ALT2)", "general (ALT10)", "general"]);
     assert_eq!(f.notices(), ["YouTube не открывается", "Автовосстановление не помогло"]);
+    assert!(!f.c.steps().unwrap()[0].title.contains("остальные"), "проверены все");
+    if !f.c.checking() {
+        f.pass(61);
+    }
+    f.sites(GOOD);
+    assert!(f.c.steps().is_none(), "заработало само — советы не нужны");
 }
 
 #[test]

@@ -54,6 +54,19 @@ export component HostsBox inherits Modal {
     }
 }
 
+component YoutubeAndReport inherits HorizontalLayout {
+    spacing: 8px;
+    Pill { text: Diag.measuring ? L.t("Замеряю…", "Measuring…") : L.t("Скорость YouTube", "YouTube speed"); quiet: true; enabled: !Diag.measuring; clicked => { Diag.speed(); } }
+    Pill { text: L.t("Сохранить отчёт", "Save report"); quiet: true; enabled: Diag.rows.length > 0; clicked => { Diag.save(); } }
+}
+
+component HostsAndDiscord inherits HorizontalLayout {
+    callback discord();
+    spacing: 8px;
+    Pill { text: L.t("Файл hosts", "Hosts file"); quiet: true; clicked => { Diag.check-hosts(); } }
+    Pill { text: L.t("Очистить кэш Discord", "Clear Discord cache"); quiet: true; enabled: !Diag.running; clicked => { root.discord(); } }
+}
+
 export component DiagPage inherits Rectangle {
     property <bool> ask-discord;
     VerticalLayout {
@@ -96,11 +109,11 @@ export component DiagPage inherits Rectangle {
         }
         HorizontalLayout {
             spacing: 8px; height: 36px; alignment: start;
-            Pill { text: Diag.measuring ? L.t("Замеряю…", "Measuring…") : L.t("Скорость YouTube", "YouTube speed"); quiet: true; enabled: !Diag.measuring; clicked => { Diag.speed(); } }
-            Pill { text: L.t("Сохранить отчёт", "Save report"); quiet: true; enabled: Diag.rows.length > 0; clicked => { Diag.save(); } }
-            Pill { text: L.t("Файл hosts", "Hosts file"); quiet: true; clicked => { Diag.check-hosts(); } }
-            Pill { text: L.t("Очистить кэш Discord", "Clear Discord cache"); quiet: true; enabled: !Diag.running; clicked => { root.ask-discord = true; } }
+            YoutubeAndReport { }
+            if !Home.simple : HostsAndDiscord { discord => { root.ask-discord = true; } }
         }
+        // окно простого режима узкое: кнопки в два ряда
+        if Home.simple : HorizontalLayout { height: 36px; alignment: start; HostsAndDiscord { discord => { root.ask-discord = true; } } }
     }
     if root.ask-discord : Modal {
         wide: 460px; tall: 176px;

@@ -70,6 +70,7 @@ enum About {
     RemoveSure,
     Shortcuts,
     ClearStats,
+    Autostart,
 }
 
 /// Обновления и вопросы.
@@ -83,6 +84,8 @@ pub(super) struct Upkeep {
     zapret_tried: bool,
     /// Прошлая версия программы, к которой можно вернуться.
     pub(super) prev_app: Option<String>,
+    /// Файлы пропали, и обход не включился: когда они вернутся, включить его.
+    start_after: bool,
 }
 
 fn no_sum_text() -> &'static str {
@@ -117,8 +120,10 @@ impl Control {
 
     /// Нажата кнопка с этим номером.
     pub fn answer(&mut self, now: Dt, i: usize) {
-        if self.dialog().is_none() {
-            return;
+        let Some(d) = self.dialog() else { return };
+        if matches!(d.about, About::Restore(_)) && i == 1 && d.buttons.len() == 3 {
+            // вопрос остаётся: сначала исключение в антивирусе, потом скачивать
+            return self.out.push(Effect::Copy(self.z.root.display().to_string(), t("Путь к папке zapret скопирован", "The zapret folder path is copied")));
         }
         let Some(d) = self.upkeep.dialogs.pop_front() else { return };
         if i == 0 || i >= d.buttons.len() {
@@ -153,6 +158,8 @@ impl Control {
             About::Remove => self.ask_dialog(t("Удалить всё", "Remove everything"), t("Точно? Настройки программы вернуть будет нельзя.", "Are you sure? The app settings cannot be restored.").into(), &[t("Отмена", "Cancel"), t("Удалить", "Remove")], About::RemoveSure),
             About::RemoveSure => self.job(Job::Remove),
             About::Shortcuts => self.out.push(Effect::Shortcuts),
+            About::Autostart if !self.tile_on(Tile::Autostart) => self.flip(Tile::Autostart),
+            About::Autostart => {}
             About::ClearStats => match self.stats.clear() {
                 Ok(()) => self.log(t("Статистика очищена", "Statistics cleared")),
                 Err(e) => self.say(tf!("Не получилось очистить: {e}", "Could not clear: {e}"), true),
@@ -207,11 +214,14 @@ impl Control {
                 self.keep_selected();
                 self.log(t("Файлы zapret восстановлены", "zapret files restored"));
                 self.say(t("Файлы zapret восстановлены", "zapret files restored"), false);
+                if std::mem::take(&mut self.upkeep.start_after) && !self.running {
+                    self.start(OnFail::Show);
+                }
             }
             Job::Remove if r.zapret.error.is_none() => {
                 self.log(t(
-                    "«Удалить всё»: служба, задачи и настройки ZapretGUI удалены",
-                    "“Remove everything”: service, tasks and settings removed",
+                    "«Удалить всё»: служба, задачи, ярлыки и настройки ZapretGUI удалены",
+                    "“Remove everything”: service, tasks, shortcuts and settings removed",
                 ));
                 self.prefs.wipe();
                 self.out.push(Effect::Exit(false));
@@ -335,7 +345,14 @@ impl Control {
         }
         self.update_banner();
         if !new {
-            return if quiet { } else { self.say(format!("{}{local}", t("Установлена последняя версия: v", "Latest version installed: v")), false) };
+            if !quiet {
+                let text = format!("{}{local}", t("Установлена последняя версия: v", "Latest version installed: v"));
+                if target == Target::Zapret {
+                    self.no_new_zapret(&text);
+                }
+                self.say(text, false);
+            }
+            return;
         }
         if self.busy() {
             return; // пока искали, началось что-то другое; строка с кнопкой «Обновить» осталась
@@ -497,15 +514,44 @@ impl Control {
         if missing.is_empty() && n > 0 {
             return self.say(format!("{}{n}", t("Все нужные файлы zapret на месте. Стратегий: ", "All required zapret files are in place. Strategies: ")), false);
         }
-        let mut list: Vec<String> = missing.iter().map(|f| format!("•  {f}")).collect();
+        let mut list: Vec<String> = missing.into_iter().map(String::from).collect();
         if n == 0 {
-            list.push(t("•  стратегии (.bat)", "•  strategies (.bat)").into());
+            list.push(t("стратегии (.bat)", "strategies (.bat)").into());
         }
-        let text = tf!("Не хватает файлов:\n{}\n\nЧасто их удаляет антивирус — добавьте папку zapret в его исключения.\n\n\
-             Скачать недостающие из последнего релиза zapret? Ваши списки и настройки не меняются.", "Missing files:\n{}\n\nAn antivirus often removes them — add the zapret folder to its exclusions.\n\nDownload the missing ones from the latest zapret release? Your lists and settings stay as they are.",
-            list.join("\n")
+        self.ask_restore(t("Не хватает файлов:", "Missing files:"), &list, false);
+    }
+
+    /// start — после скачивания включить обход.
+    fn ask_restore(&mut self, head: &str, missing: &[String], start: bool) {
+        self.upkeep.start_after = start;
+        const MAX: usize = 8;
+        let list = missing.iter().take(MAX).map(|f| format!("•  {f}")).collect::<Vec<_>>().join("\n");
+        let more = if missing.len() > MAX { tf!("\nи ещё {}", "\nand {} more", missing.len() - MAX) } else { String::new() };
+        let then = if start { t(" Потом обход включится сам.", " Then the bypass turns on by itself.") } else { "" };
+        let text = tf!("{head}\n{list}{more}\n\nЧаще всего их удаляет антивирус. Сначала добавьте в его исключения папку {}, иначе он удалит файлы снова.\n\n\
+             Скачать недостающие из последнего релиза zapret? Ваши списки и настройки не меняются.{then}", "{head}\n{list}{more}\n\nUsually an antivirus removes them. First add the folder {} to its exclusions, or it will remove the files again.\n\nDownload the missing ones from the latest zapret release? Your lists and settings stay as they are.{then}",
+            self.z.root.display()
         );
-        self.ask_dialog(t("Файлы zapret", "zapret files"), text, &[t("Отмена", "Cancel"), t("Скачать", "Download")], About::Restore(false));
+        let buttons = [t("Отмена", "Cancel"), t("Скопировать путь", "Copy the path"), t("Скачать", "Download")];
+        self.ask_dialog(t("Файлы zapret", "zapret files"), text, &buttons, About::Restore(false));
+    }
+
+    /// Обход не включился. Не хватает файлов — назвать их и предложить вернуть; false — файлы на месте, дело не в них.
+    pub(super) fn lost_files(&mut self, strategy: &str, notify: bool) -> bool {
+        let missing = self.z.missing_for(strategy);
+        if missing.is_empty() {
+            return false;
+        }
+        self.log(format!("{}{}", t("Не хватает файлов zapret: ", "Missing zapret files: "), missing.join(", ")));
+        self.ask_restore(t("Обход не включился: не хватает файлов.", "The bypass did not turn on: files are missing."), &missing, true);
+        if notify {
+            self.notify(
+                Notice::Error,
+                t("Обход не включился", "The bypass did not turn on"),
+                t("Не хватает файлов zapret — похоже, их удалил антивирус. Откройте программу.", "zapret files are missing — an antivirus probably removed them. Open the app."),
+            );
+        }
+        true
     }
 
     fn old_dir(&self) -> PathBuf {
@@ -546,6 +592,21 @@ impl Control {
     pub fn offer_shortcuts(&mut self) {
         let text = tf!("Программа теперь лежит в папке {}.\n\nСоздать ярлык на рабочем столе и в меню «Пуск»?", "The app now lives in {}.\n\nCreate a shortcut on the desktop and in the Start menu?", self.app_dir.display());
         self.ask_dialog(t("Ярлыки", "Shortcuts"), text, &[t("Не нужно", "No thanks"), t("Создать", "Create")], About::Shortcuts);
+    }
+
+    /// Обход включили, и он заработал: один раз спросить, включать ли его вместе с Windows.
+    /// Не спрашивает тех, кто уже решил это сам или включает обход вместе с программами.
+    pub(super) fn offer_autostart(&mut self) {
+        let decided = self.autostart || self.service || self.by_program || !self.programs().is_empty() || self.prefs.get("Autostart").is_some();
+        if decided || !self.window || self.tour() || !self.nothing_open() || self.prefs.flag("AutostartAsked", false) {
+            return;
+        }
+        self.save("AutostartAsked", "1");
+        let text = t(
+            "Обход заработал: YouTube и Discord открываются.\n\nВключать его вместе с Windows? Тогда он будет работать сразу после включения компьютера, даже если программа закрыта.\n\nСейчас обход перезапустится, это несколько секунд. Передумать можно в «Настройках», переключатель «Обход с Windows».",
+            "The bypass works: YouTube and Discord open.\n\nTurn it on together with Windows? Then it works right after the computer starts, even if the app is closed.\n\nThe bypass will restart now, it takes a few seconds. You can change this in Settings, the “Bypass with Windows” switch.",
+        );
+        self.ask_dialog(t("Обход с Windows", "Bypass with Windows"), text.into(), &[t("Не нужно", "No thanks"), t("Включать", "Turn on")], About::Autostart);
     }
 
     pub fn shortcuts_done(&mut self, r: Result<(), String>) {
@@ -646,8 +707,9 @@ impl Control {
 
     pub(super) fn ask_remove(&mut self) {
         let text = t("Будет сделано:\n•  обход выключится, служба zapret и драйвер WinDivert будут удалены;\n\
-                    •  уберутся задачи планировщика ZapretGUI: запуск с Windows и подбор по расписанию;\n•  сотрутся все настройки ZapretGUI.\n\n\
-                    Папка zapret, ваши списки, журнал и статистика останутся. Программа закроется.", "What will happen:\n•  the bypass turns off, the zapret service and the WinDivert driver are removed;\n•  ZapretGUI scheduled tasks are removed: start with Windows and the scheduled test;\n•  all ZapretGUI settings are erased.\n\nThe zapret folder, your lists, the log and statistics stay. The app will close.");
+                    •  уберутся задачи планировщика ZapretGUI: запуск с Windows и подбор по расписанию;\n\
+                    •  уберутся ярлыки ZapretGUI на рабочем столе и в меню «Пуск», если их создала программа;\n•  сотрутся все настройки ZapretGUI.\n\n\
+                    Папка zapret, ваши списки, журнал и статистика останутся. Программа закроется.", "What will happen:\n•  the bypass turns off, the zapret service and the WinDivert driver are removed;\n•  ZapretGUI scheduled tasks are removed: start with Windows and the scheduled test;\n•  ZapretGUI shortcuts on the desktop and in the Start menu are removed if the app created them;\n•  all ZapretGUI settings are erased.\n\nThe zapret folder, your lists, the log and statistics stay. The app will close.");
         self.ask_dialog(t("Удалить всё", "Remove everything"), text.into(), &[t("Отмена", "Cancel"), t("Продолжить", "Continue")], About::Remove);
     }
 
@@ -671,7 +733,7 @@ impl Control {
         add(Setting::Old, t("Старые стратегии", "Old strategies"), t("остались от прошлых версий zapret", "left from previous zapret versions"), Look::Button(if old == 0 { t("нет", "none").into() } else { tf!("{old} шт.", "{old} files") }));
         add(Setting::Shortcuts, t("Создать ярлыки", "Create shortcuts"), t("на рабочем столе и в меню «Пуск»", "on the desktop and in the Start menu"), Look::Button(String::new()));
         add(Setting::Portable, t("Переносной режим", "Portable mode"), t("настройки в файле рядом с программой", "settings in a file next to the app"), Look::Switch(self.prefs.portable()));
-        add(Setting::Remove, t("Удалить всё", "Remove everything"), t("службу, задачи планировщика и настройки", "the service, scheduled tasks and settings"), Look::Button(String::new()));
+        add(Setting::Remove, t("Удалить всё", "Remove everything"), t("службу, задачи планировщика, ярлыки и настройки", "the service, scheduled tasks, shortcuts and settings"), Look::Button(String::new()));
         v
     }
 

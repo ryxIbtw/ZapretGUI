@@ -5,8 +5,8 @@ body:
   - type: markdown
     attributes:
       value: |
-        Быстрее всего — кнопка **«Сообщить о проблеме»** в программе (меню «Ещё»): она сама подставит сведения о системе и журнал.
-        The quickest way is the **Report a problem** button in the app (More menu).
+        Быстрее всего — кнопка **«Сообщить о проблеме»** в программе (страница «О программе»): она сама подставит сведения о системе и журнал.
+        The quickest way is the **Report a problem** button in the app (the About page).
   - type: textarea
     id: what
     attributes:
@@ -23,12 +23,12 @@ body:
     id: versions
     attributes:
       label: Версии / Versions
-      placeholder: ZapretGUI 3.0.0 · zapret 2.0.0 · Windows 11 25H2
+      placeholder: ZapretGUI 4.3.0 · zapret 2.0.0 · Windows 11 25H2
     validations:
       required: true
   - type: textarea
     id: log
     attributes:
       label: Журнал / Log
-      description: «Ещё» → «Журнал событий» → «Копировать»
+      description: страница «Журнал» → «Копировать» / the Log page → Copy
       render: text

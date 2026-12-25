@@ -1,9 +1,10 @@
 //! Данные главной страницы: из состояния программы — в карточки окна, и кнопки окна — обратно.
-use super::engine::with;
+use super::engine::{with, with_app};
+use super::pick_page;
 use super::stats_page::model;
 use zcore::{lang::t, sys, tf};
-use crate::{Bar, Choice, DiagRow, Event, Home, HomeTile, JournalRow, Site, StrategyItem};
-use slint::{Model, ModelRc};
+use crate::{Bar, Choice, DiagRow, Event, Home, HomeTile, JournalRow, Site, StepItem, StrategyItem};
+use slint::{ComponentHandle, Model, ModelRc};
 use std::cell::Cell;
 use zcore::control::{BannerAction, Control, EditKind, Tile, Tone};
 use zcore::dt::Dt;
@@ -31,7 +32,7 @@ pub trait Same {
 macro_rules! same {
     ($($t:ty),*) => { $(impl Same for $t { fn same(&self, b: &Self) -> bool { self == b } })* };
 }
-same!(i32, Bar, Choice, Event, Site, DiagRow, JournalRow, StrategyItem, slint::SharedString);
+same!(i32, Bar, Choice, Event, Site, DiagRow, JournalRow, StrategyItem, StepItem, slint::SharedString);
 impl Same for HomeTile {
     fn same(&self, b: &Self) -> bool {
         (&self.name, self.on, &self.value) == (&b.name, b.on, &b.value) && self.choices.iter().eq(b.choices.iter())
@@ -67,6 +68,16 @@ pub fn connect(h: &Home) {
         with(|c| match c.profiles().get(i.max(0) as usize) {
             Some(p) => c.apply_profile(&p.name.clone()),
             None => c.open_editor(EditKind::Profiles),
+        })
+    });
+    h.on_error_button(|i| {
+        with_app(|a| match i {
+            0 => {
+                let text = a.window().map(|ui| ui.global::<Home>().get_error_text()).unwrap_or_default();
+                pick_page::copy(a, &text, t("Причина скопирована", "The reason is copied"));
+            }
+            1 => a.window().into_iter().for_each(|ui| ui.set_page(4)),
+            _ => a.c.open_setup(Dt::now()),
         })
     });
     h.on_pause(|i| with(|c| c.choose_pause(Dt::now(), i.max(0) as usize)));
@@ -111,7 +122,7 @@ pub fn sync(h: &Home, c: &mut Control) {
     h.set_version(c.new_zapret().map_or_else(|| format!("zapret v{}", c.z.version()), |v| format!("↑ zapret v{v}")).into());
     h.set_new_version(c.new_zapret().is_some());
     h.set_simple(c.simple());
-    let (all, cur) = (c.profiles(), c.prefs.get_or("Profile", ""));
+    let (all, cur) = (c.profiles(), c.current_profile().unwrap_or_default());
     h.set_profile(all.iter().find(|p| p.name == cur).map_or(t("Без профиля", "No profile"), |p| &p.name).into());
     let list = all.iter().map(|p| Choice { text: p.name.as_str().into(), on: p.name == cur });
     put(h.get_profiles(), |m| h.set_profiles(m), list.chain([Choice { text: t("Настроить профили…", "Manage profiles…").into(), on: false }]).collect());
@@ -201,12 +212,23 @@ fn slow(h: &Home, c: &mut Control) {
 pub fn say(h: &Home, text: &str, error: bool) {
     h.set_hint(text.into());
     h.set_hint_error(error);
+    h.set_hint_no(h.get_hint_no() + 1);
 }
 
 pub fn failed(h: &Home, title: &str, text: &str) {
     if text.chars().count() <= 90 && !text.contains('\n') {
         return say(h, text, true);
     }
+    show_error(h, title, text, false);
+}
+
+/// Обход не включился: причина и кнопки, даже если она короткая.
+pub fn not_started(h: &Home, title: &str, text: &str) {
+    show_error(h, title, text, true);
+}
+
+fn show_error(h: &Home, title: &str, text: &str, bypass: bool) {
     h.set_error_title(title.into());
+    h.set_error_bypass(bypass);
     h.set_error_text(text.into());
 }

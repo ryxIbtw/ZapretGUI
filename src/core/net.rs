@@ -2,6 +2,7 @@
 use super::sys::{from_wide, wide};
 use std::ffi::c_void;
 use std::io::{Error, ErrorKind, Result};
+use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::ptr::{null, null_mut};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -36,6 +37,21 @@ fn check(ok: i32) -> Result<()> {
 
 fn option(h: &Handle, name: u32, value: u32) -> Result<()> {
     check(unsafe { WinHttpSetOption(h.0, name, (&raw const value).cast(), 4) })
+}
+
+/// Адрес по частям: https ли это, сайт, порт и остальное.
+fn parts(url: &str) -> Option<(bool, &str, u16, &str)> {
+    let (secure, rest) = match url.split_once("://")? {
+        ("https", r) => (true, r),
+        ("http", r) => (false, r),
+        _ => return None,
+    };
+    let (host, path) = rest.split_at(rest.find(['/', '?']).unwrap_or(rest.len()));
+    let (host, port) = match host.rsplit_once(':') {
+        Some((h, p)) if !p.ends_with(']') => (h, p.parse().ok()?),
+        _ => (host, if secure { 443 } else { 80 }),
+    };
+    Some((secure, host, port, path))
 }
 
 /// Соединения одного клиента переиспользуются; новый клиент — всегда новое соединение.
@@ -75,17 +91,7 @@ impl Client {
 
     /// Возвращается, когда пришли заголовки ответа. Любой код (даже 404) — это ответ, а не ошибка.
     pub fn send(&self, method: &str, url: &str, headers: &str) -> Result<Response> {
-        let bad = || Error::new(ErrorKind::InvalidInput, format!("URL: {url}"));
-        let (secure, rest) = match url.split_once("://").ok_or_else(bad)? {
-            ("https", r) => (true, r),
-            ("http", r) => (false, r),
-            _ => return Err(bad()),
-        };
-        let (host, path) = rest.split_at(rest.find(['/', '?']).unwrap_or(rest.len()));
-        let (host, port) = match host.rsplit_once(':') {
-            Some((h, p)) if !p.ends_with(']') => (h, p.parse().map_err(|_| bad())?),
-            _ => (host, if secure { 443 } else { 80 }),
-        };
+        let (secure, host, port, path) = parts(url).ok_or_else(|| Error::new(ErrorKind::InvalidInput, format!("URL: {url}")))?;
         let path = if path.starts_with('/') { path.to_string() } else { format!("/{path}") };
         let (host, path, method, headers) = (wide(host), wide(&path), wide(method), wide(headers));
         unsafe {
@@ -210,6 +216,48 @@ fn message(e: &Error) -> String {
         FormatMessageW(flags, module, code as u32, 0, buf.as_mut_ptr(), buf.len() as u32, null());
     }
     format!("{} ({code})", from_wide(&buf).trim())
+}
+
+/// На чём остановился сайт, который не открылся.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stop {
+    /// Имя не нашлось: опечатка или DNS.
+    Name,
+    /// Имя ведёт на сам компьютер (127.0.0.1, 0.0.0.0): так сайты закрывают в hosts и в DNS.
+    Local,
+    /// Сервер не отвечает на соединение: не работает или закрыт по адресу.
+    Address,
+    /// Сервер отвечает, а страница не приходит: так выглядит блокировка, которую снимает обход.
+    Answer,
+}
+
+/// Где остановился сайт. limit — на каждый из двух шагов: найти адрес и соединиться.
+pub fn where_stopped(url: &str, limit: Duration) -> Option<Stop> {
+    let (_, host, port, _) = parts(url)?;
+    let name = host.trim_matches(['[', ']']).to_string();
+    let typed_ip = name.parse::<IpAddr>().is_ok();
+    let all: Vec<SocketAddr> = within(limit, move || Some((name.as_str(), port).to_socket_addrs().ok()?.collect())).unwrap_or_default();
+    Some(if all.is_empty() {
+        Stop::Name
+    } else if !typed_ip && all.iter().all(|a| a.ip().is_loopback() || a.ip().is_unspecified()) {
+        Stop::Local
+    } else if connects(&all, limit) {
+        Stop::Answer
+    } else {
+        Stop::Address
+    })
+}
+
+/// Отвечает ли хоть один адрес. Проверяются сразу все: первый может молчать, хотя второй работает.
+fn connects(all: &[SocketAddr], limit: Duration) -> bool {
+    let (tx, rx) = mpsc::channel();
+    for &a in all.iter().take(8) {
+        let tx = tx.clone();
+        let one = move || TcpStream::connect_timeout(&a, limit).is_ok().then(|| tx.send(()));
+        let _ = std::thread::Builder::new().stack_size(128 * 1024).spawn(one);
+    }
+    drop(tx); // никто не ответил — ждать больше некого
+    rx.recv_timeout(limit + Duration::from_millis(500)).is_ok()
 }
 
 /// Время ответа в мс; None — не открылся за это время.

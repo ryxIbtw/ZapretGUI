@@ -344,6 +344,18 @@ fn shortcut_is_written() {
     let lnk = t.0.join("Zapret GUI.lnk");
     assert!(shell::shortcut(&lnk, &sys::system_dir().join("cmd.exe")));
     assert!(fs::metadata(&lnk).unwrap().len() > 100);
+
+    // «Удалить всё» убирает только свои ярлыки
+    let exe = t.put("my/ZapretGUI.exe", "x").0.join("my/ZapretGUI.exe");
+    assert_eq!(shell::remove_shortcut(&lnk, &exe), Ok(false));
+    assert!(lnk.exists(), "ведёт на другую программу");
+    let own = t.0.join("own.lnk");
+    assert!(shell::shortcut(&own, &exe));
+    assert_eq!(shell::shortcut_target(&own).and_then(|p| p.canonicalize().ok()), exe.canonicalize().ok());
+    assert_eq!((shell::remove_shortcut(&own, &exe), own.exists()), (Ok(true), false));
+    assert_eq!(shell::remove_shortcut(&own, &exe), Ok(false));
+    t.put("text.lnk", "не ярлык");
+    assert_eq!(shell::remove_shortcut(&t.0.join("text.lnk"), &exe), Ok(false));
 }
 
 // ---------- решения ----------
@@ -495,7 +507,7 @@ fn previous_version() {
 fn remove_everything_asks_twice() {
     let mut f = control("remove", "", true);
     f.c.press_setting(Setting::Remove);
-    assert!(f.c.dialog().unwrap().danger);
+    assert!(f.c.dialog().unwrap().danger && f.c.dialog().unwrap().text.contains("ярлыки"));
     f.yes();
     f.c.answer(Dt::now(), 0);
     assert!(f.c.effects().is_empty() && f.c.dialog().is_none());

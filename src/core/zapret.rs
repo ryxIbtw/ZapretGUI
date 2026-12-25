@@ -400,8 +400,8 @@ impl Zapret {
         let done = if target == Ipset::Loaded {
             if !backup.is_file() {
                 return Err(t(
-                    "Нет сохранённого списка — нажмите «Обновить IPSet»",
-                    "No saved list — click “Update IPSet” first",
+                    "Нет сохранённого списка — нажмите «Обновить список IPSet» на странице «Сайты и списки»",
+                    "No saved list — click “Update IPSet list” on the Sites and lists page",
                 )
                 .into());
             }
@@ -507,6 +507,21 @@ impl Zapret {
         let own: &[&'static str] = if self.is_v2() || self.has_ws() || self.lua.is_dir() { &V2 } else { &V1 };
         let bad = |f: &&&str| !fs::metadata(self.root.join(f)).is_ok_and(|m| m.is_file() && m.len() > 0);
         own.iter().chain(&BOTH).filter(bad).copied().collect()
+    }
+
+    /// Чего не хватает для запуска этой стратегии: ещё и её списков, fake-файлов и скриптов.
+    pub fn missing_for(&self, strategy: &str) -> Vec<String> {
+        let mut all: Vec<String> = self.missing_files().into_iter().map(String::from).collect();
+        let (root, args) = (dir(&self.root), self.launch(strategy).map(|l| l.args).unwrap_or_default());
+        for (i, _) in args.match_indices(&root) {
+            let file = args[i + root.len()..].split(['"', ' ', ',']).next().unwrap_or_default();
+            // свои списки программа создаёт сама перед запуском
+            let own = file.is_empty() || file.ends_with('\\') || file.ends_with("-user.txt");
+            if !own && !self.root.join(file).is_file() && !all.iter().any(|f| f.eq_ignore_ascii_case(file)) {
+                all.push(file.into());
+            }
+        }
+        all
     }
 
     pub fn strategy_text(&self, name: &str) -> io::Result<String> {

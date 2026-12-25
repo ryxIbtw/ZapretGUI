@@ -147,8 +147,7 @@ impl Control {
         }
         self.net = now;
         let Some(p) = self.net_profile() else { return true };
-        let same_ws = !self.z.has_ws() || p.ws == self.z.ws_mode() || !self.z.ws_modes().iter().any(|m| m.name == p.ws);
-        if p.strategy == self.selected && p.game == self.z.game().mode.name() && p.ipset == self.z.ipset_mode().name() && same_ws {
+        if self.same_as_now(&p) {
             return true; // уже так и настроено
         }
         let label = self.net.as_ref().map(|n| n.1.clone()).unwrap_or_default();

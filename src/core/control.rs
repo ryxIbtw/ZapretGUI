@@ -19,12 +19,14 @@ mod editor;
 mod find;
 mod picking;
 mod settings;
+mod steps;
 mod upkeep;
 pub use comfort::*;
 pub use editor::*;
 pub use find::*;
 pub use picking::*;
 pub use settings::*;
+pub use steps::*;
 pub use upkeep::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,6 +61,10 @@ pub enum Effect {
     Say(String, bool),
     /// Действие не получилось: название и причина.
     Failed(String, String),
+    /// Обход не включился: название и причина. В окне — ещё и что с этим сделать.
+    NotStarted(String, String),
+    /// Скопировать текст и сказать об этом.
+    Copy(String, &'static str),
     /// Узнать, что мешает подбору. Ответ — `setup_checked`.
     CheckPick,
     /// Подобрать стратегию: события — `pick_event`, конец — `picked`.
@@ -256,6 +262,8 @@ pub struct Control {
     setup: Option<Setup>,
     results: Option<Results>,
     unseen_pick: bool,
+    /// Ни одна стратегия не подошла: что попробовать дальше.
+    steps: Option<Vec<Step>>,
     editor: Option<Editor>,
     prompt: Option<Prompt>,
     site_check: Option<SiteCheck>,
@@ -294,7 +302,7 @@ impl Control {
             checking: false, epoch: 0, check_epoch: 0, last_epoch: 0, check_at: None, last: None, sig: SteadyValue::default(), vpn: None,
             just_started: false, notified: false, bad_streak: 0, tried: Vec::new(), gave_up: None, own_bad: BTreeMap::new(),
             pause: None, program_seen: false, by_program: false, weekly_at: None, banners: BTreeMap::new(), journal_len: 0, pages_rev: 0,
-            setup: None, results: None, unseen_pick: false,
+            setup: None, results: None, unseen_pick: false, steps: None,
             editor: None, prompt: None, site_check: None, fetching: false, ipset_at: None,
             gui_start: false, scheduled: false, task_busy: false,
             window: false, app_dir: std::env::current_exe().ok().and_then(|p| Some(p.parent()?.into())).unwrap_or_default(),
@@ -485,6 +493,10 @@ impl Control {
                     "winws снова завершился — 3 перезапуска за 5 минут не помогли, сторож остановился",
                     "winws exited again — 3 restarts in 5 minutes didn't help, watchdog gave up",
                 ));
+                let name = self.selected.clone();
+                if self.lost_files(&name, true) {
+                    return;
+                }
                 self.notify(
                     Notice::Error,
                     stopped,
@@ -632,7 +644,11 @@ impl Control {
 
     fn start_failed(&mut self, now: Dt, name: String, fail: OnFail, title: String, error: String) {
         match fail {
-            OnFail::Show => self.out.push(Effect::Failed(title, error)),
+            OnFail::Show => {
+                if !self.lost_files(&name, !self.window) {
+                    self.out.push(Effect::NotStarted(title, error));
+                }
+            }
             OnFail::Watchdog => self.guard.restart_failed(now),
             OnFail::GoBack { back, prev } => {
                 self.log(format!(
@@ -649,7 +665,7 @@ impl Control {
                 self.tried.clear();
                 if self.watchdog() {
                     self.guard.restart_failed(now);
-                } else {
+                } else if !self.lost_files(&name, true) {
                     self.notify(
                         Notice::Error,
                         t("Обход выключен", "Bypass is off"),
@@ -811,6 +827,12 @@ impl Control {
             self.bad_streak = 0;
             self.tried.clear();
             self.banners.remove(&SITES);
+            if !self.window {
+                self.steps = None; // заработало само, советы больше не нужны
+            }
+            if just_started {
+                self.offer_autostart();
+            }
             return;
         }
         if !net {
@@ -882,8 +904,11 @@ impl Control {
         self.notify(
             Notice::Error,
             t("Автовосстановление не помогло", "Auto-recovery didn't help"),
-            t("Ни одна стратегия не заработала. Попробуйте диагностику.", "No strategy worked. Try diagnostics."),
+            t("Ни одна стратегия не заработала. Откройте программу — она подскажет, что делать.", "No strategy worked. Open the app — it will suggest what to do."),
         );
+        if self.nothing_open() {
+            self.nothing_helped(self.strategies.len(), false);
+        }
         let back = self.tried[0].clone();
         self.tried.clear();
         self.switch_auto(&back);
@@ -942,7 +967,7 @@ impl Control {
                 self.banner(
                     VPN,
                     t("Проверки идут через VPN — плашки могут быть неточными", "Checks go through a VPN — the cards may be inaccurate"),
-                    None,
+                    Some(BannerAction::Diagnostics),
                     Tone::Warn,
                 );
             }
@@ -1169,14 +1194,20 @@ impl Control {
         self.running && self.vpn.is_none() && self.fresh().is_some_and(|s| s.net) && !self.sites_ok()
     }
 
-    /// Подсказка значка: состояние, стратегия и сайты.
+    /// Подсказка значка: состояние, стратегия и сайты. «Работает» — только если это показала проверка.
     pub fn tray_tip(&self) -> String {
         if !self.running {
             return t("Zapret — выключено", "Zapret — off").into();
         }
-        let state = if self.trouble() { t("сбой", "problem") } else { t("работает", "working") };
+        let (state, known) = match self.fresh() {
+            None => (t("включён, проверяю сайты", "on, checking the sites"), false),
+            Some(s) if !s.net => (t("нет интернета", "no internet"), false),
+            Some(_) if self.vpn.is_some() => (t("включён, проверки идут через VPN", "on, checks go through a VPN"), false),
+            Some(_) if self.trouble() => (t("сбой", "problem"), true),
+            Some(_) => (t("работает", "working"), true),
+        };
         let mut s = format!("Zapret — {state}\n{}", self.active.as_ref().unwrap_or(&self.selected));
-        if let (Some(yt), Some(dc)) = (self.site(Service::YouTube), self.site(Service::Discord)) {
+        if known && let (Some(yt), Some(dc)) = (self.site(Service::YouTube), self.site(Service::Discord)) {
             let ok = |r: &[Option<u32>]| r.iter().flatten().count();
             s += &format!("\nYouTube {}/{} · Discord {}/{}", ok(yt), yt.len(), ok(dc), dc.len());
         }

@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use zcore::control::{self, Job, JobDone, OffProbe, PickCheck, Seen, Sites, Target, restore};
 use zcore::flow_test::{self, Event, Mode, Outcome};
-use zcore::net::probe;
+use zcore::net::{Stop, probe, where_stopped};
 use zcore::task::Task;
 use zcore::update::{self, Release, Updated};
 use zcore::zapret::Zapret;
@@ -27,7 +27,12 @@ fn exe_name(p: &str) -> String {
 }
 
 pub fn start(z: &Zapret, strategy: &str, service: bool) -> Result<Option<u32>, String> {
-    winws::start(z, strategy, service).map(|s| s.pid)
+    winws::start(z, strategy, service)
+}
+
+/// Пришлось ли при запуске включить метки времени TCP.
+pub fn timestamps_enabled() -> bool {
+    winws::timestamps_enabled()
 }
 
 pub fn stop() {
@@ -88,8 +93,10 @@ pub fn clear_discord() -> usize {
     appdata.map_or(0, |dir| diag::clear_discord_cache(&dir, diag::close_program))
 }
 
-pub fn probe_site(url: &str) -> Option<u32> {
-    probe(url, Duration::from_secs(8))
+/// Не открылся — ещё и где остановился.
+pub fn probe_site(url: &str) -> (Option<u32>, Option<Stop>) {
+    let ms = probe(url, Duration::from_secs(8));
+    (ms, if ms.is_none() { where_stopped(url, Duration::from_secs(4)) } else { None })
 }
 
 /// Проверяет сайт с ненадолго выключенным обходом.
@@ -150,7 +157,7 @@ pub fn job(z: &Zapret, job: Job, cancelled: update::Cancel) -> JobDone {
             let pick = Task::Pick { day: String::new(), time: String::new() };
             let tasks = [Task::Logon, pick].iter().find_map(|t| set_task(t, false).err());
             let left = winws::service_installed().then(|| t("Служба zapret не удалилась", "The zapret service was not removed").to_string());
-            failed(left.or(tasks))
+            failed(left.or(tasks).or_else(|| exe().and_then(|e| shell::remove_shortcuts(&e)).err()))
         }
     }
 }

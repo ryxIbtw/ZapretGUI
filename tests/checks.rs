@@ -84,6 +84,20 @@ fn http_client() {
     assert!(net::probe("http://127.0.0.1:1/", sec).is_none() && net::probe("ерунда", sec).is_none());
 }
 
+/// Где остановился сайт, который не открылся.
+#[test]
+fn where_the_site_stopped() {
+    use zcore::net::{Stop, where_stopped};
+    let limit = Duration::from_secs(4);
+    let (url, _) = server(""); // соединение есть, ответа нет
+    assert_eq!(where_stopped(&url, limit), Some(Stop::Answer));
+    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port(); // уже закрыт
+    assert_eq!(where_stopped(&format!("http://127.0.0.1:{port}"), limit), Some(Stop::Address));
+    assert_eq!(where_stopped("http://localhost/x", limit), Some(Stop::Local));
+    assert_eq!(where_stopped("https://a..b", limit), Some(Stop::Name));
+    assert_eq!(where_stopped("ftp://x", limit), None);
+}
+
 #[test]
 fn recheck() {
     let urls = names(&["https://a.com", "https://b.com/x", "https://c.com"]);

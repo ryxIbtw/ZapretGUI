@@ -5,8 +5,9 @@ use super::zapret::{Launch, Zapret};
 use std::io::Read;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::System::Registry::{HKEY, HKEY_LOCAL_MACHINE, KEY_READ, RegCloseKey, RegOpenKeyExW};
@@ -22,13 +23,8 @@ const STRATEGY_VALUE: &str = "zapret-discord-youtube";
 /// Служба ещё помечена на удаление.
 const MARKED_FOR_DELETE: u32 = 1072;
 
-#[derive(Debug, PartialEq, Eq)]
-pub struct Started {
-    /// None — запущена служба.
-    pub pid: Option<u32>,
-    /// Пришлось включить метки времени TCP.
-    pub timestamps_enabled: bool,
-}
+/// При запуске пришлось включить метки времени TCP, и об этом ещё не сказали.
+static TIMESTAMPS_ENABLED: AtomicBool = AtomicBool::new(false);
 
 // ---------- состояние ----------
 
@@ -73,22 +69,30 @@ pub fn ready(z: &Zapret, strategy: &str) -> Result<(PathBuf, Launch), String> {
     Ok((exe, launch))
 }
 
-/// Останавливает прежний обход и запускает стратегию процессом или службой.
-pub fn start(z: &Zapret, strategy: &str, as_service: bool) -> Result<Started, String> {
+/// Как service.bat: метки времени TCP включаются, только если выключены.
+fn enable_timestamps() {
+    let before = tcp_timestamps();
+    if before == Some(true) {
+        return;
+    }
+    sys::run("netsh.exe", "interface tcp set global timestamps=enabled");
+    if before == Some(false) && tcp_timestamps() == Some(true) {
+        TIMESTAMPS_ENABLED.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Включались ли метки времени TCP с прошлого вопроса: это меняет Windows, и о таком пишут в журнал.
+pub fn timestamps_enabled() -> bool {
+    TIMESTAMPS_ENABLED.swap(false, Ordering::Relaxed)
+}
+
+/// Останавливает прежний обход и запускает стратегию процессом или службой. Ответ — номер процесса, у службы его нет.
+pub fn start(z: &Zapret, strategy: &str, as_service: bool) -> Result<Option<u32>, String> {
     let (exe, launch) = ready(z, strategy)?; // прежний обход при ошибке продолжит работать
     stop();
     z.ensure_user_files().map_err(|e| e.to_string())?;
-    let timestamps_enabled = tcp_timestamps() != Some(true); // как service.bat: включать, только если выключены
-    if timestamps_enabled {
-        sys::run("netsh.exe", "interface tcp set global timestamps=enabled");
-    }
-    let pid = if as_service {
-        install_service(strategy, &exe, &launch)?;
-        None
-    } else {
-        Some(spawn(&exe, &launch.args)?)
-    };
-    Ok(Started { pid, timestamps_enabled })
+    enable_timestamps();
+    if as_service { install_service(strategy, &exe, &launch).map(|()| None) } else { spawn(&exe, &launch.args).map(Some) }
 }
 
 fn command(exe: &Path, args: &str) -> Command {
@@ -100,18 +104,32 @@ fn command(exe: &Path, args: &str) -> Command {
     c
 }
 
+fn run(exe: &Path, mut c: Command) -> Result<Child, String> {
+    c.spawn().map_err(|e| match e.raw_os_error() {
+        // ERROR_VIRUS_INFECTED и ERROR_VIRUS_DELETED
+        Some(225 | 226) => format!("{}{e}", t(
+            "Антивирус не дал запустить winws. Добавьте папку zapret в его исключения.\n",
+            "An antivirus blocked winws. Add the zapret folder to its exclusions.\n",
+        )),
+        _ => format!("{}: {e}", exe.display()),
+    })
+}
+
 /// Запускает процесс и убеждается, что он не закрылся сразу.
 pub fn spawn(exe: &Path, args: &str) -> Result<u32, String> {
-    let mut p = command(exe, args).spawn().map_err(|e| format!("{}: {e}", exe.display()))?;
+    let mut p = run(exe, command(exe, args))?;
     match sys::wait(&mut p, Duration::from_millis(1200)) {
         None => Ok(p.id()),
         // второй запуск уже с чтением вывода — чтобы узнать причину (обычный вывод не читает: winws работает долго)
-        Some(code) => Err(explain(code, &probe_output(exe, args))),
+        Some(code) => Err(trial(exe, args).err().unwrap_or_else(|| explain(code, ""))),
     }
 }
 
-fn probe_output(exe: &Path, args: &str) -> String {
-    let Ok(mut p) = command(exe, args).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn() else { return String::new() };
+/// Пробный запуск не дольше трёх секунд. Ошибка — понятная причина, Ok — в этот раз процесс запустился (и уже закрыт).
+pub fn trial(exe: &Path, args: &str) -> Result<(), String> {
+    let mut c = command(exe, args);
+    c.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut p = run(exe, c)?;
     fn reader(mut r: impl Read + Send + 'static) -> std::thread::JoinHandle<Vec<u8>> {
         std::thread::spawn(move || {
             let mut b = Vec::new();
@@ -121,14 +139,13 @@ fn probe_output(exe: &Path, args: &str) -> String {
     }
     let out = p.stdout.take().map(reader);
     let err = p.stderr.take().map(reader);
-    if sys::wait(&mut p, Duration::from_secs(3)).is_none() {
-        // в этот раз запустился — значит, сбой был случайный
+    let Some(code) = sys::wait(&mut p, Duration::from_secs(3)) else {
         let _ = p.kill();
         let _ = p.wait();
-        return String::new();
-    }
+        return Ok(());
+    };
     let text = |h: Option<std::thread::JoinHandle<Vec<u8>>>| oem(&h.and_then(|h| h.join().ok()).unwrap_or_default());
-    format!("{}\n{}", text(out), text(err)).trim().into()
+    Err(explain(code, format!("{}\n{}", text(out), text(err)).trim()))
 }
 
 /// Понятная причина по коду выхода и сообщениям winws.
@@ -348,12 +365,21 @@ fn install_service(strategy: &str, exe: &Path, launch: &Launch) -> Result<(), St
     unsafe { StartServiceW(s.0, 0, null()) };
     s.wait_state(SERVICE_RUNNING);
     std::thread::sleep(Duration::from_millis(800)); // winws может запуститься и сразу закрыться
-    if s.state() == SERVICE_RUNNING {
+    let state = s.state();
+    if state == SERVICE_RUNNING {
         return Ok(());
     }
-    Err(t(
-        "Служба zapret не запустилась. Попробуйте другую стратегию или диагностику.",
-        "The zapret service did not start. Try another strategy or run diagnostics.",
-    )
-    .into())
+    // сама служба причину не называет — её скажет winws, запущенный обычной программой
+    let why = if state != SERVICE_STOPPED {
+        t("Попробуйте другую стратегию или диагностику.", "Try another strategy or run diagnostics.").into()
+    } else if let Err(why) = trial(exe, &launch.args) {
+        why
+    } else {
+        t(
+            "Без службы winws запускается, поэтому дело не в стратегии. Включите обход ещё раз; если не поможет — выключите «Обход с Windows».",
+            "winws does start without the service, so the strategy is not to blame. Turn the bypass on again; if that doesn't help, turn “Bypass with Windows” off.",
+        )
+        .into()
+    };
+    Err(format!("{} {why}", t("Служба zapret не запустилась.", "The zapret service did not start.")))
 }

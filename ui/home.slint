@@ -32,8 +32,14 @@ export global Home {
     in property <[Event]> events;
     in-out property <string> hint;
     in property <bool> hint-error;
+    // номер подсказки: новая показывается полное время, даже если сменила прежнюю
+    in-out property <int> hint-no;
     in property <string> error-title;
     in-out property <string> error-text;
+    // не включился обход: в окне ошибки есть кнопки
+    in property <bool> error-bypass;
+    // 0 скопировать, 1 «Диагностика», 2 подбор
+    callback error-button(int);
     callback power();
     callback step(int);
     callback check();
@@ -125,13 +131,14 @@ component TileCard inherits Press {
     menu := Menu { x: root.width - self.width; y: root.height + 4px; width: min(230px, root.width); choices: tile.choices; picked(n) => { Home.choose(index, n); } }
 }
 
+// Длинный текст переносится, и строка становится выше.
 component BannerLine inherits Rectangle {
-    height: 50px; border-radius: 12px;
+    height: max(50px, line.preferred-height); border-radius: 12px;
     background: Home.tone(Home.banner-tone).mix(Theme.bg, 0.12);
     border-width: 1px; border-color: Home.tone(Home.banner-tone).mix(Theme.bg, 0.35);
-    HorizontalLayout {
-        padding-left: 14px; padding-right: 6px; spacing: 8px;
-        Label { text: Home.banner; horizontal-stretch: 1; }
+    line := HorizontalLayout {
+        padding-left: 14px; padding-right: 6px; padding-top: 8px; padding-bottom: 8px; spacing: 8px;
+        Label { text: Home.banner; horizontal-stretch: 1; wrap: word-wrap; }
         if Home.banner-button != "" : VerticalLayout { alignment: center; Pill { text: Home.banner-button; clicked => { Home.banner-action(); } } }
         VerticalLayout { alignment: center; IconButton { icon: "M18 6L6 18 M6 6l12 12"; clicked => { Home.close-banner(); } } }
     }
@@ -315,18 +322,36 @@ export component HomePage inherits Rectangle {
     }
 }
 
+component ErrorHelp inherits HorizontalLayout {
+    spacing: 8px;
+    Pill { text: L.t("Диагностика", "Diagnostics"); quiet: true; clicked => { Home.error-text = ""; Home.error-button(1); } }
+    Pill { text: L.t("Подобрать", "Find"); quiet: true; enabled: !Home.busy; clicked => { Home.error-text = ""; Home.error-button(2); } }
+}
+
+component ErrorEnd inherits HorizontalLayout {
+    spacing: 8px;
+    if Home.error-bypass : Pill { text: L.t("Скопировать", "Copy"); quiet: true; clicked => { Home.error-button(0); } }
+    Pill { text: L.t("Понятно", "Got it"); clicked => { Home.error-text = ""; } }
+}
+
 // Длинное объяснение ошибки поверх окна.
 export component ErrorBox inherits Rectangle {
     background: #000000a0;
     TouchArea { }
     Rectangle {
-        width: min(520px, parent.width - 60px); height: min(col.preferred-height, parent.height - 60px);
+        width: min(540px, parent.width - 60px); height: min(col.preferred-height, parent.height - 60px);
         background: Theme.surface; border-radius: 12px; border-width: 1px; border-color: Theme.line;
         col := VerticalLayout {
             padding: 22px; spacing: 14px;
             Label { text: Home.error-title + L.t(": не получилось", ": failed"); font-size: 18px; font-weight: 600; height: 26px; }
             Label { text: Home.error-text; wrap: word-wrap; vertical-alignment: top; }
-            HorizontalLayout { alignment: end; Pill { text: L.t("Понятно", "Got it"); clicked => { Home.error-text = ""; } } }
+            // в узком окне кнопки в два ряда
+            if Home.error-bypass && root.width < 600px : HorizontalLayout { alignment: end; ErrorHelp { } }
+            HorizontalLayout {
+                alignment: end; spacing: 8px;
+                if Home.error-bypass && root.width >= 600px : ErrorHelp { }
+                ErrorEnd { }
+            }
         }
     }
 }
@@ -334,6 +359,9 @@ export component ErrorBox inherits Rectangle {
 // Строка внизу, сама исчезает через 5 секунд.
 export component HintLine inherits Rectangle {
     height: 28px;
-    Timer { interval: 5s; running: Home.hint != ""; triggered => { Home.hint = ""; } }
+    property <int> left: 5;
+    property <int> no: Home.hint-no;
+    changed no => { root.left = 5; }
+    Timer { interval: 1s; running: Home.hint != ""; triggered => { root.left -= 1; if root.left <= 0 { Home.hint = ""; } } }
     Label { x: 16px; width: parent.width - 32px; horizontal-alignment: center; text: Home.hint; font-size: 13px; color: Home.hint-error ? Theme.danger : Theme.muted; }
 }

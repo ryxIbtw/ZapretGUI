@@ -146,7 +146,7 @@ impl App {
                 }
                 Effect::CancelPick => self.cancel.store(true, Ordering::Relaxed),
                 Effect::CheckScheduled => self.work(bypass::pick_check, |a, p| a.c.scheduled_checked(Dt::now(), &p)),
-                Effect::Probe(url) => self.work(move || bypass::probe_site(&url), |a, ms| a.c.probed(ms)),
+                Effect::Probe(url) => self.work(move || bypass::probe_site(&url), |a, (ms, stop)| a.c.probed(ms, stop)),
                 Effect::ProbeOff { url, strategy, service } => {
                     self.op = Some(self.send(move || {
                         let (p, r) = bypass::probe_off(&z, &url, &strategy, service);
@@ -224,6 +224,11 @@ impl App {
                     Some(ui) => home_page::failed(&ui.global::<Home>(), &title, &text),
                     None => self.waker.balloon(Notice::Warning, &title, &text), // программа в трее — окно само не выскакивает
                 },
+                Effect::NotStarted(title, text) => match self.window() {
+                    Some(ui) => home_page::not_started(&ui.global::<Home>(), &title, &text),
+                    None => self.waker.balloon(Notice::Warning, &title, &text),
+                },
+                Effect::Copy(text, done) => pick_page::copy(self, &text, done),
             }
         }
         self.show_look();
@@ -335,6 +340,9 @@ impl App {
                 }
                 Answer::Then(f) => f(self),
             }
+        }
+        if bypass::timestamps_enabled() {
+            self.c.log(t("Включены метки времени TCP: без них часть стратегий не работает", "TCP timestamps turned on: some strategies don't work without them"));
         }
     }
 }

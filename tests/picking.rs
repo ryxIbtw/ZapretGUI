@@ -164,10 +164,46 @@ fn finished_without_window() {
 #[test]
 fn nothing_works() {
     let mut f = Fake::new("none", "Strategy=general", true);
+    fs::write(f.dir.join("service.bat"), "set \"LOCAL_VERSION=1.9.0\"\r\n").unwrap();
+    f.c.z.refresh();
     f.begin();
     let e = f.end(&[res("general", 0), PickResult { failed: true, ..res("general (ALT)", 0) }], true);
     assert!(f.c.results().is_none() && e.contains(&start("general")));
-    assert!(e.iter().any(|e| matches!(e, Effect::Say(s, true) if s.contains("диагностику"))));
+
+    // вместо строки внизу — окно с шагами; проверены не все, поэтому первый шаг — остальные
+    let titles = |f: &Fake| f.c.steps().unwrap().iter().map(|s| (s.title.clone(), s.button)).collect::<Vec<_>>();
+    let all = titles(&f);
+    assert_eq!((all[0].0.as_str(), all[0].1), ("Проверьте остальные стратегии", "Подобрать"));
+    assert!(f.c.steps().unwrap()[0].text.contains("2 из 4") && all[1].0.contains("VPN") && all[2].0.contains("файлы"), "{all:?}");
+    f.c.press_step(f.now, 0);
+    assert!(f.c.setup().is_none(), "прежний обход ещё включается");
+    f.seen.pids = vec![7];
+    f.c.finished(f.now, Ok(Some(7)), &f.seen);
+    assert!(!f.c.nothing_open());
+
+    // файлы и обновление — поверх шагов, диагностика — вместо них
+    f.c.press_step(f.now, 2);
+    assert!(f.c.dialog().is_some() && f.c.steps().is_some());
+    f.c.answer(f.now, 0);
+    let i = all.iter().position(|(t, _)| t.contains("новая версия")).unwrap();
+    f.c.effects();
+    f.c.press_step(f.now, i);
+    assert!(f.c.effects().contains(&Effect::FindRelease(Target::Zapret, false)));
+    f.c.release_found(Target::Zapret, false, Ok(zcore::update::Release { version: "0.0.1".into(), url: String::new(), sum: zcore::update::Sum::None }));
+    assert!(f.c.steps().unwrap()[i].text.contains("последняя версия") && f.c.steps().unwrap()[i].button.is_empty());
+    f.c.effects();
+    f.c.press_step(f.now, 1);
+    assert_eq!(f.c.effects(), [Effect::ShowDiagnostics]);
+    assert!(f.c.steps().is_none() && f.c.nothing_open());
+
+    // без окна — уведомление, шаги ждут; закрыли окно — больше не показываются
+    f.begin();
+    let e = f.end(&ALL.map(|n| res(n, 0)), false);
+    assert!(e.iter().any(|e| matches!(e, Effect::Notify(_, _, s) if s.contains("Откройте программу"))));
+    f.c.window_opened();
+    assert!(!titles(&f)[0].0.contains("остальные"));
+    f.c.window_closed();
+    assert!(f.c.steps().is_none());
 }
 
 #[test]

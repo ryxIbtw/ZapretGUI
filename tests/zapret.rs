@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use zcore::folder_acl;
-use zcore::winws::{explain, parse_timestamps, spawn};
+use zcore::winws::{explain, parse_timestamps, spawn, trial};
 use zcore::zapret::*;
 
 struct Tmp(PathBuf);
@@ -203,6 +203,12 @@ fn process_start() {
     let pid = spawn(&sys.join("ping.exe"), "-n 4 127.0.0.1").unwrap();
     assert!(pid > 0);
     assert!(spawn(&sys.join("no-such.exe"), "").is_err());
+
+    // пробный запуск, когда не включилась служба: причина или «запустился»
+    let e = trial(&sys.join("cmd.exe"), "/c \"echo unknown option& exit 3\"").unwrap_err();
+    assert!(e.contains("код 3") && e.contains("параметр"), "{e}");
+    assert!(trial(&sys.join("no-such.exe"), "").unwrap_err().contains("no-such.exe"), "не запустился — не говорить, что запускается");
+    assert_eq!(trial(&sys.join("ping.exe"), "-n 9 127.0.0.1"), Ok(()));
 }
 
 #[test]
