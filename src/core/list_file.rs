@@ -1,6 +1,7 @@
 //! Пользовательские списки lists\*-user.txt: чтение, запись и проверка введённых доменов и IP.
 //! Комментарии и заглушки сохраняются как были — service.bat не любит пустые файлы.
 use super::read_text;
+use std::collections::HashSet;
 use std::path::Path;
 use windows_sys::Win32::Globalization::IdnToAscii;
 
@@ -38,7 +39,7 @@ impl UserList {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(list),
             r => r?,
         };
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = HashSet::new();
         for t in text.lines().map(str::trim).filter(|t| !t.is_empty()) {
             if t.starts_with('#') || is_placeholder(t) {
                 list.keep.push(t.into());
@@ -64,7 +65,7 @@ impl UserList {
     /// Добавляет записи из строки ввода (через пробел, запятую, точку с запятой).
     pub fn add_from(&mut self, input: &str, ip: bool) -> AddResult {
         let mut res = AddResult::default();
-        for part in input.split(|c: char| c.is_whitespace() || c == ',' || c == ';').filter(|p| !p.is_empty()) {
+        for part in parts(input) {
             match normalize(part, ip) {
                 Err(problem) => res.bad.push(problem),
                 Ok(v) if self.items.iter().any(|i| same(i, &v)) => res.dup += 1,
@@ -76,6 +77,35 @@ impl UserList {
         }
         res
     }
+}
+
+/// Сайты, которые обход не трогает. В zapret они сильнее всех остальных списков.
+pub struct Excluded(HashSet<String>);
+
+impl Excluded {
+    /// Нет файла или не читается — считаем, что исключений нет: это только для подсказки.
+    pub fn load(path: &Path) -> Excluded {
+        let text = read_text(path).unwrap_or_default();
+        let lines = text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#') && !is_placeholder(l));
+        Excluded(lines.map(str::to_lowercase).collect())
+    }
+
+    /// Запись действует и на поддомены; с «^» впереди — только на сам сайт.
+    pub fn has(&self, host: &str) -> bool {
+        let host = host.to_lowercase();
+        self.0.contains(&format!("^{host}"))
+            || std::iter::successors(Some(host.as_str()), |h| h.split_once('.').map(|(_, up)| up)).any(|h| self.0.contains(h))
+    }
+}
+
+/// Записи из строки ввода: через пробел, запятую, точку с запятой.
+fn parts(input: &str) -> impl Iterator<Item = &str> {
+    input.split(|c: char| c.is_whitespace() || c == ',' || c == ';').filter(|p| !p.is_empty())
+}
+
+/// Все домены из строки ввода в том виде, в каком они попадают в список.
+pub fn domains_in(input: &str) -> Vec<String> {
+    parts(input).filter_map(|p| normalize(p, false).ok()).collect()
 }
 
 /// Приводит ввод к виду, который понимает zapret: без http://, пути и порта; кириллические домены — в punycode.

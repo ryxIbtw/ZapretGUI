@@ -5,6 +5,8 @@ use std::time::{Duration, Instant};
 
 pub const YOUTUBE: usize = 3;
 pub const DISCORD: usize = 3;
+/// Место сервера видео среди адресов YouTube.
+pub const VIDEO: usize = 2;
 const REDIRECTOR: &str = "https://redirector.googlevideo.com";
 const WATCH: &str = "https://www.youtube.com/watch?v=dQw4w9WgXcQ";
 /// Три картинки разного размера (65, 180 и 80 КБ): одна слишком случайна.

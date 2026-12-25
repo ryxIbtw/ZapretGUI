@@ -284,6 +284,19 @@ fn dns_hosts_clock() {
     assert_eq!(diag::hosts_item("# 1.1.1.1 youtube.com\r\n127.0.0.1 localhost").level, Level::Ok);
     assert_eq!(diag::hosts_item("  1.1.1.1 www.YouTube.com").level, Level::Warn);
 
+    // список Flowseal: сайту хватает одного из адресов, чужой адрес мешает
+    let list = "149.154.167.220 web.telegram.org\n149.154.167.220 t.me\n\n1.1.1.1 discord.com\n2.2.2.2 discord.com\n1.1.1.1 cdn.discordapp.com\n<b>мусор</b>\n3.3.3.3 a;b.com\n";
+    let d = diag::hosts_diff("# 149.154.167.220 t.me\r\n9.9.9.9\tWEB.telegram.org\r\n2.2.2.2  discord.com # моё\r\n", list).unwrap();
+    assert_eq!(d.lines, ["149.154.167.220 web.telegram.org", "149.154.167.220 t.me", "1.1.1.1 cdn.discordapp.com"]);
+    assert_eq!(d.missing, [("Telegram", 2), ("Discord", 1)]);
+    assert_eq!(d.other, ["web.telegram.org"]);
+    let all = d.lines.join("\r\n") + "\r\n2.2.2.2 discord.com";
+    assert_eq!(diag::hosts_diff(&all, list).unwrap(), diag::HostsDiff::default());
+    // правильный адрес есть, но рядом старый: копировать нечего, старую строку надо убрать
+    let d = diag::hosts_diff(&format!("9.9.9.9 t.me\n{all}"), list).unwrap();
+    assert_eq!((d.lines.len(), d.other), (0, vec!["t.me".to_string()]));
+    assert!(diag::hosts_diff("", "<html>404</html>").is_err());
+
     assert_eq!(diag::clock_item(-4.0).level, Level::Ok);
     assert!(diag::clock_item(-90.0).title.ends_with("отстают на 90 мин"));
     assert!(diag::clock_item(300.0).title.ends_with("спешат на 5 ч"));

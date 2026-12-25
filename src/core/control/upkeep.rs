@@ -130,6 +130,7 @@ impl Control {
                 self.open_setup(now);
                 if let Some(s) = &mut self.setup {
                     s.on = self.strategies.iter().map(|n| new.contains(n)).collect();
+                    s.details = true; // видно, какие именно
                 }
             }
             About::Update(Target::App, r) => self.job(Job::App(r)),

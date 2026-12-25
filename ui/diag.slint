@@ -15,6 +15,43 @@ export global Diag {
     callback speed();
     callback save();
     callback clear-discord();
+    // окно «Файл hosts»
+    in property <bool> hosts-open;
+    in property <string> hosts-text;
+    in property <int> hosts-tone;
+    in property <string> hosts-lines;
+    in property <bool> hosts-differs;
+    callback check-hosts();
+    callback copy-hosts();
+    callback open-hosts();
+    callback close-hosts();
+}
+
+export component HostsBox inherits Modal {
+    wide: 600px; tall: body.preferred-height;
+    cancel => { Diag.close-hosts(); }
+    accept-it => { Diag.close-hosts(); }
+    body := VerticalLayout {
+        padding: 20px; spacing: 10px;
+        Label { text: L.t("Файл hosts", "The hosts file"); font-size: 18px; font-weight: 600; height: 26px; }
+        Label { text: L.t("Нужен, только если не открывается веб-версия Telegram или не подключается голос в Discord. Если всё работает, ничего не меняйте: адреса в файле со временем устаревают.", "Only needed if Telegram's web version doesn't open or Discord voice doesn't connect. If everything works, change nothing: addresses in the file get outdated."); font-size: 13px; color: Theme.muted; wrap: word-wrap; }
+        Label { text: Diag.hosts-text; color: Home.tone(Diag.hosts-tone); wrap: word-wrap; }
+        if Diag.hosts-lines != "" : Rectangle {
+            height: 170px; border-radius: 12px; background: Theme.bg; clip: true;
+            Flickable {
+                x: 14px; y: 8px; width: parent.width - 28px; height: parent.height - 16px;
+                content-height: lines.preferred-height;
+                lines := Label { x: 0; y: 0; width: parent.width; text: Diag.hosts-lines; font-size: 13px; vertical-alignment: top; }
+            }
+        }
+        if Diag.hosts-differs : Label { text: Diag.hosts-lines != "" ? L.t("Программа этот файл не меняет. Скопируйте строки, откройте файл, вставьте их в конец и сохраните.", "The app doesn't change this file. Copy the lines, open the file, paste them at the end and save.") : L.t("Программа этот файл не меняет. Откройте его, уберите старые строки и сохраните.", "The app doesn't change this file. Open it, remove the old lines and save."); font-size: 13px; color: Theme.muted; wrap: word-wrap; }
+        HorizontalLayout {
+            alignment: end; spacing: 8px; height: 36px;
+            if Diag.hosts-differs : Pill { text: L.t("Открыть файл", "Open the file"); quiet: true; clicked => { Diag.open-hosts(); } }
+            if Diag.hosts-lines != "" : Pill { text: L.t("Скопировать строки", "Copy the lines"); quiet: true; clicked => { Diag.copy-hosts(); } }
+            Pill { text: L.t("Закрыть", "Close"); clicked => { Diag.close-hosts(); } }
+        }
+    }
 }
 
 export component DiagPage inherits Rectangle {
@@ -61,6 +98,7 @@ export component DiagPage inherits Rectangle {
             spacing: 8px; height: 36px; alignment: start;
             Pill { text: Diag.measuring ? L.t("Замеряю…", "Measuring…") : L.t("Скорость YouTube", "YouTube speed"); quiet: true; enabled: !Diag.measuring; clicked => { Diag.speed(); } }
             Pill { text: L.t("Сохранить отчёт", "Save report"); quiet: true; enabled: Diag.rows.length > 0; clicked => { Diag.save(); } }
+            Pill { text: L.t("Файл hosts", "Hosts file"); quiet: true; clicked => { Diag.check-hosts(); } }
             Pill { text: L.t("Очистить кэш Discord", "Clear Discord cache"); quiet: true; enabled: !Diag.running; clicked => { root.ask-discord = true; } }
         }
     }

@@ -331,6 +331,12 @@ impl Zapret {
         self.service_bat().has_ws
     }
 
+    /// Действует ли YouTube WS на эту стратегию: своя или старая может его не подключать.
+    pub fn takes_ws(&self, strategy: &str) -> bool {
+        let uses = |text: String| text.to_ascii_lowercase().contains("%youtubewsprofile%");
+        self.has_ws() && read_text(&self.root.join(format!("{strategy}.bat"))).is_ok_and(uses)
+    }
+
     pub fn ws_modes(&self) -> Vec<WsMode> {
         self.service_bat().ws_modes
     }

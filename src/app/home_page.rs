@@ -140,6 +140,7 @@ pub fn sync(h: &Home, c: &mut Control) {
             h.set_banner_button(match b.action {
                 Some(BannerAction::StartService) => t("Запустить", "Start"),
                 Some(BannerAction::Pick) => t("Подобрать", "Find"),
+                Some(BannerAction::Ws) => "YouTube WS",
                 Some(BannerAction::Diagnostics) => t("Подробнее", "Details"),
                 Some(BannerAction::Update(_)) => t("Обновить", "Update"),
                 None => "",

@@ -8,10 +8,14 @@ export global Lists {
     in property <int> result-tone;
     in property <bool> busy;
     in property <bool> can-add;
+    in property <bool> can-exclude;
+    in property <bool> can-try-off;
     in property <bool> fetching;
     in property <string> ipset;
     callback check(string);
     callback add-checked();
+    callback exclude-checked();
+    callback try-off();
     // 0 домены, 1 исключения, 2 IP-исключения, 3 сайты для подбора
     callback open(int);
     callback paste();
@@ -103,7 +107,13 @@ export component ListsPage inherits Rectangle {
                         VerticalLayout { alignment: center; Pill { text: L.t("Проверить", "Check"); enabled: !Lists.busy; clicked => { Lists.check(site.text); } } }
                     }
                     if Lists.result != "" : Label { text: Lists.result; font-size: 13px; wrap: word-wrap; color: Home.tone(Lists.result-tone); }
-                    if Lists.can-add : HorizontalLayout { alignment: start; Pill { text: L.t("Добавить в «Мои домены»", "Add to My domains"); quiet: true; enabled: !Home.busy; clicked => { Lists.add-checked(); } } }
+                    if Lists.can-add || Lists.can-exclude || Lists.can-try-off : HorizontalLayout {
+                        alignment: start; spacing: 8px;
+                        if Lists.can-add : Pill { text: L.t("Добавить в «Мои домены»", "Add to My domains"); quiet: true; enabled: !Home.busy; clicked => { Lists.add-checked(); } }
+                        if Lists.can-exclude : Pill { text: L.t("Добавить в «Исключения»", "Add to Exclusions"); quiet: true; enabled: !Home.busy; clicked => { Lists.exclude-checked(); } }
+                        if Lists.can-try-off : Pill { text: L.t("Проверить без обхода", "Check without the bypass"); quiet: true; enabled: !Home.busy; clicked => { Lists.try-off(); } }
+                    }
+                    if Lists.can-try-off : Label { text: L.t("Без обхода станет ясно, кто виноват. YouTube и Discord прервутся на несколько секунд, потом обход включится сам.", "Without the bypass you will see what is to blame. YouTube and Discord stop for a few seconds, then the bypass turns back on by itself."); font-size: 13px; color: Theme.muted; wrap: word-wrap; }
                 }
             }
             if root.width < 1240px : MyLists { }

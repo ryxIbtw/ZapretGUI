@@ -3,7 +3,7 @@
 use super::dt::Dt;
 use super::journal::{Journal, SteadyValue};
 use super::lang::t;
-use super::net_check::{DISCORD, YOUTUBE, host_of, urls};
+use super::net_check::{DISCORD, VIDEO, YOUTUBE, host_of, urls};
 use super::prefs::Prefs;
 use super::recovery::{MAX_TRIES, RestartGuard, WatchStep};
 use super::stats::{Rec, Service, StatsFile, View};
@@ -84,6 +84,10 @@ pub enum Effect {
     Hotkey(Option<(u32, u32)>),
     /// Открыть страницу «Диагностика».
     ShowDiagnostics,
+    /// Выключить обход, проверить сайт, включить обратно. Ответ — `probed_off`.
+    ProbeOff { url: String, strategy: String, service: bool },
+    /// Открыть «Настройки» на вкладке «Обход».
+    ShowBypassSettings,
     /// Не вышли ли новые версии. Ответ — `updates_seen`.
     CheckUpdates,
     /// Последний релиз; true — автообновление. Ответ — `release_found`.
@@ -149,6 +153,8 @@ enum Op {
 pub enum BannerAction {
     StartService,
     Pick,
+    /// Показать режимы YouTube WS.
+    Ws,
     Diagnostics,
     Update(Target),
 }
@@ -768,10 +774,14 @@ impl Control {
             }
         }
         if self.running && was_ok && !self.sites_ok() && net && !vpn {
-            self.say(
-                t("YouTube или Discord перестал открываться — попробуйте другую стратегию", "YouTube or Discord stopped working — try another strategy"),
-                true,
-            );
+            if self.video_only() {
+                self.video_banner();
+            } else {
+                self.say(
+                    t("YouTube или Discord перестал открываться — попробуйте другую стратегию", "YouTube or Discord stopped working — try another strategy"),
+                    true,
+                );
+            }
         }
         self.judge(now, net, vpn);
     }
@@ -808,7 +818,11 @@ impl Control {
             return;
         }
         let bad = self.broken().join(t(" и ", " and "));
-        if just_started {
+        let video = self.video_only();
+        let ws = self.ws_advice().filter(|_| video);
+        if just_started && video {
+            self.video_banner();
+        } else if just_started {
             self.banner(
                 SITES,
                 format!("{bad}{}", t(" не открывается после включения. Попробуйте другую стратегию", " doesn't open after turning on. Try another strategy")),
@@ -820,14 +834,28 @@ impl Control {
         // две проверки подряд — не случайность
         if !self.notified && self.notify_on() && self.bad_streak >= 2 {
             self.notified = true;
-            let what = if self.auto_fix() {
-                t("Пробую другие стратегии…", "Trying other strategies…")
-            } else {
-                t("Откройте программу и выберите другую стратегию", "Open the app and choose another strategy")
+            let what = match ws {
+                _ if self.auto_fix() => t("Пробую другие стратегии…", "Trying other strategies…").into(),
+                Some(ws) => format!("{}{ws}", t("Сайт открывается. Откройте программу и ", "The site opens. Open the app and ")),
+                None => t("Откройте программу и выберите другую стратегию", "Open the app and choose another strategy").into(),
             };
-            self.notify(Notice::Warning, format!("{bad}{}", t(" не открывается", " doesn't open")), what);
+            let title = if video { VIDEO_DOWN.get().into() } else { format!("{bad}{}", t(" не открывается", " doesn't open")) };
+            self.notify(Notice::Warning, title, what);
         }
         self.try_auto_fix(now);
+    }
+
+    /// Сайт YouTube открывается, а видео нет: что сделать и кнопка для этого.
+    fn video_banner(&mut self) {
+        let ws = self.ws_advice();
+        let what = ws.unwrap_or(t("попробуйте другую стратегию", "try another strategy"));
+        let text = format!("{}{what}", t("Сайт YouTube открывается, а видео не грузится: ", "YouTube opens, but videos don't load: "));
+        let action = match ws {
+            None => Some(BannerAction::Pick),
+            Some(_) if self.ws_on_home() => None, // плитка с режимами тут же, в настройках её нет
+            Some(_) => Some(BannerAction::Ws),
+        };
+        self.banner(SITES, text, action, Tone::Warn);
     }
 
     /// Первая попытка — после пяти неудачных проверок, каждая следующая — после двух.
@@ -945,13 +973,14 @@ impl Control {
 
     pub fn banner_action(&mut self, now: Dt) {
         let Some(action) = self.top_banner().and_then(|(b, _)| b.action) else { return };
-        if self.busy() && action != BannerAction::Diagnostics {
+        if self.busy() && !matches!(action, BannerAction::Diagnostics | BannerAction::Ws) {
             return;
         }
         self.banners.pop_first();
         match action {
             BannerAction::StartService => self.start(OnFail::Show),
             BannerAction::Pick => self.open_setup(now),
+            BannerAction::Ws => self.out.push(Effect::ShowBypassSettings),
             BannerAction::Diagnostics => self.out.push(Effect::ShowDiagnostics),
             BannerAction::Update(target) => self.find_release(target, false),
         }
@@ -971,6 +1000,27 @@ impl Control {
 
     fn sites_ok(&self) -> bool {
         self.fresh().is_some_and(|s| !s.ms.is_empty() && s.ms.iter().all(Option::is_some))
+    }
+
+    /// Не отвечает только сервер видео: сайт YouTube и Discord открываются.
+    fn video_only(&self) -> bool {
+        self.fresh().is_some_and(|s| s.ms.len() > VIDEO && s.ms.iter().enumerate().all(|(i, ms)| ms.is_some() == (i != VIDEO)))
+    }
+
+    /// Что сделать с YouTube WS, чтобы пошло видео. None — на эту стратегию он не действует.
+    fn ws_advice(&self) -> Option<&'static str> {
+        self.z.takes_ws(self.active.as_ref().unwrap_or(&self.selected)).then(|| {
+            if self.z.ws_mode() == "disabled" {
+                t("включите YouTube WS", "turn YouTube WS on")
+            } else {
+                t("попробуйте другой режим YouTube WS", "try another YouTube WS mode")
+            }
+        })
+    }
+
+    /// Режимы YouTube WS выбирают плиткой на главной, а не в настройках.
+    fn ws_on_home(&self) -> bool {
+        self.tiles().contains(&Tile::Ws)
     }
 
     fn broken(&self) -> Vec<&'static str> {
@@ -1076,6 +1126,12 @@ impl Control {
             let sub = format!("{}{tail}", t("YouTube и Discord открываются", "YouTube and Discord open"));
             return h(t("Обход работает", "Bypass works"), &sub, Tone::Good);
         }
+        let video = self.video_only();
+        if let Some(ws) = self.ws_advice().filter(|_| video && !self.simple()) {
+            // коротко: в мини-панели помещаются две строки
+            let sub = format!("{ws}{}", t(" или смените стратегию", " or switch the strategy"));
+            return h(VIDEO_DOWN.get(), &sub, Tone::Warn);
+        }
         let bad = self.broken();
         // неисправные не открываются совсем
         let dead = [Service::YouTube, Service::Discord].into_iter().filter_map(|s| self.site(s)).all(|r| {
@@ -1096,7 +1152,8 @@ impl Control {
         } else {
             t("смените стратегию стрелками или нажмите «Подобрать»", "switch the strategy with the arrows or press “Find”")
         };
-        h(&(bad.join(t(" и ", " and ")) + what), advice, Tone::Warn)
+        let title = if video { VIDEO_DOWN.get().into() } else { bad.join(t(" и ", " and ")) + what };
+        h(&title, advice, Tone::Warn)
     }
 
     pub fn tray_state(&self) -> TrayState {
@@ -1251,6 +1308,7 @@ impl Text {
     }
 }
 const STOPPING: Text = Text("Остановка…", "Stopping…");
+const VIDEO_DOWN: Text = Text("Видео YouTube не грузится", "YouTube videos don't load");
 
 fn game_label(m: GameMode) -> &'static str {
     match m {

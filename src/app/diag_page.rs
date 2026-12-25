@@ -9,7 +9,7 @@ use super::home_page::put;
 use super::tray;
 use crate::{Diag, DiagRow, MainWindow};
 use slint::ComponentHandle;
-use zcore::diag::{Item, Level};
+use zcore::diag::{HostsDiff, Item, Level};
 use zcore::dt::Dt;
 use zcore::journal::hide_profile;
 use zcore::pick::format_speed;
@@ -21,6 +21,8 @@ pub struct State {
     /// Идёт проверка или исправление.
     running: bool,
     measuring: bool,
+    /// Окно «Файл hosts»; None внутри — ещё скачивается.
+    hosts: Option<Option<Result<HostsDiff, String>>>,
     note: String,
     tone: i32,
 }
@@ -37,6 +39,28 @@ pub fn connect(ui: &MainWindow) {
     d.on_fix(|i| with_app(|a| fix(a, i as usize)));
     d.on_speed(|| with_app(speed));
     d.on_save(|| with_app(save));
+    d.on_check_hosts(|| {
+        with_app(|a| {
+            a.diag.hosts = Some(None);
+            // окно могли закрыть, не дождавшись
+            a.work(bypass::check_hosts, |a, r| if let Some(h) = &mut a.diag.hosts { *h = Some(r) });
+        })
+    });
+    d.on_close_hosts(|| with_app(|a| a.diag.hosts = None));
+    d.on_copy_hosts(|| {
+        with_app(|a| {
+            if let Some(Some(Ok(h))) = &a.diag.hosts {
+                super::pick_page::copy(a, &(h.lines.join("\r\n") + "\r\n"), t("Строки скопированы", "Lines copied"));
+            }
+        })
+    });
+    d.on_open_hosts(|| {
+        with_app(|a| {
+            if !bypass::open_hosts() {
+                a.say(t("Блокнот не открылся", "Notepad did not open"), true);
+            }
+        })
+    });
     d.on_clear_discord(|| {
         with_app(|a| {
             if a.diag.running {
@@ -142,8 +166,39 @@ pub fn save_text(a: &App, name: &str, text: String) {
     );
 }
 
+/// Что сказать о файле hosts и каким цветом.
+fn hosts_text(h: &Option<Result<HostsDiff, String>>) -> (String, i32) {
+    let d = match h {
+        None => return (t("Скачиваю список Flowseal и сверяю…", "Downloading Flowseal's list and comparing…").into(), 1),
+        Some(Err(e)) => return (tf!("Сверить не вышло: {e}", "Could not compare: {e}"), 5),
+        Some(Ok(d)) => d,
+    };
+    if d.lines.is_empty() && d.other.is_empty() {
+        return (t("Всё на месте: адреса из списка Flowseal уже есть в вашем файле.", "All set: your file already has the addresses from Flowseal's list.").into(), 3);
+    }
+    let mut parts = Vec::new();
+    if !d.missing.is_empty() {
+        let all: Vec<String> = d.missing.iter().map(|(g, n)| format!("{g} — {n}")).collect();
+        parts.push(tf!("Не хватает сайтов: {}.", "Missing sites: {}.", all.join(", ")));
+    }
+    if !d.other.is_empty() {
+        let more = if d.other.len() > 4 { "…" } else { "" };
+        parts.push(tf!("Другие адреса в вашем файле у {}{more} — эти старые строки нужно убрать.", "Your file has other addresses for {}{more} — remove those old lines.", d.other[..d.other.len().min(4)].join(", ")));
+    }
+    (parts.join(" "), 4)
+}
+
 pub fn sync(ui: &MainWindow, s: &State) {
     let d = ui.global::<Diag>();
+    d.set_hosts_open(s.hosts.is_some());
+    if let Some(h) = &s.hosts {
+        let (text, tone) = hosts_text(h);
+        d.set_hosts_text(text.into());
+        d.set_hosts_tone(tone);
+        let lines = if let Some(Ok(h)) = h { h.lines.join("\n") } else { String::new() };
+        d.set_hosts_lines(lines.into());
+        d.set_hosts_differs(matches!(h, Some(Ok(h)) if !h.lines.is_empty() || !h.other.is_empty()));
+    }
     d.set_running(s.running);
     d.set_measuring(s.measuring);
     d.set_summary(s.note.as_str().into());

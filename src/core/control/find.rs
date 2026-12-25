@@ -27,7 +27,7 @@ const PAGES: [(Text, &str); 8] = [
     (Text("Стратегии", "Strategies"), "подбор заметка избранное find test note"),
     (Text("Сайты и списки", "Sites and lists"), "проверить сайт домен check site domain"),
     (Text("Статистика", "Statistics"), "график пинг сбои chart ping outages"),
-    (Text("Диагностика", "Diagnostics"), "проблема скорость кэш discord vpn problem speed cache"),
+    (Text("Диагностика", "Diagnostics"), "проблема скорость кэш discord vpn файл hosts telegram голос problem speed cache voice"),
     (Text("Журнал", "Log"), "события лог history events"),
     (Text("Настройки", "Settings"), "параметры options"),
     (Text("О программе", "About"), "версия вопросы помощь лицензия version help faq license"),

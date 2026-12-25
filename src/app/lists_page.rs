@@ -19,7 +19,9 @@ pub fn connect(ui: &MainWindow) {
     let l = ui.global::<Lists>();
     l.on_opened(|| with(|_| {}));
     l.on_check(|text| with(|c| c.check_site(&text)));
-    l.on_add_checked(|| with(|c| c.add_checked_site(Dt::now())));
+    l.on_add_checked(|| with(|c| c.add_checked_site(Dt::now(), EditKind::Domains)));
+    l.on_exclude_checked(|| with(|c| c.add_checked_site(Dt::now(), EditKind::Exclude)));
+    l.on_try_off(|| with(Control::try_without_bypass));
     l.on_open(|i| {
         with(|c| c.open_editor([EditKind::Domains, EditKind::Exclude, EditKind::Ips, EditKind::Targets][i.clamp(0, 3) as usize]))
     });
@@ -107,7 +109,9 @@ pub fn sync(ui: &MainWindow, c: &Control) {
         l.set_result(s.text.text.as_str().into());
         l.set_result_tone(tone(s.text.tone));
         l.set_busy(s.busy);
-        l.set_can_add(s.result == Some(None));
+        l.set_can_add(s.can_add);
+        l.set_can_exclude(s.can_exclude);
+        l.set_can_try_off(s.can_try_off);
     }
     l.set_fetching(c.fetching());
     if ui.get_page() == 2 {

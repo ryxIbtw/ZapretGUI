@@ -19,6 +19,13 @@ export global Pick {
     in property <int> quick;
     in property <string> warning;
     in property <bool> can-accept;
+    // простой вид: «Проверить все» и «Быстро»; подробный — режимы и список
+    in property <bool> details;
+    in property <bool> all-on;
+    in property <bool> quick-on;
+    in property <string> all-hint;
+    in property <string> quick-hint;
+    callback show-details(bool);
     callback flip(int);
     callback all(bool);
     callback only-quick();
@@ -80,14 +87,23 @@ component Notice inherits Rectangle {
 }
 
 export component SetupBox inherits Modal {
-    wide: 620px; tall: 640px;
+    wide: 620px; tall: Pick.details ? 640px : body.preferred-height;
     cancel => { Pick.close(); }
     accept-it => { if Pick.ready && Pick.selected > 0 { Pick.start(); } }
-    VerticalLayout {
+    body := VerticalLayout {
         padding: 20px; spacing: 10px;
-        Label { text: L.t("Подбор стратегии", "Find a strategy"); font-size: 18px; font-weight: 600; height: 26px; }
-        Label { text: Pick.lead; font-size: 13px; color: Theme.muted; wrap: word-wrap; }
         HorizontalLayout {
+            height: 26px;
+            Label { text: L.t("Подбор стратегии", "Find a strategy"); font-size: 18px; font-weight: 600; horizontal-stretch: 1; }
+            if Pick.details : VerticalLayout { alignment: center; Link { text: L.t("Простой вид", "Simple view"); clicked => { Pick.show-details(false); } } }
+        }
+        Label { text: Pick.lead; font-size: 13px; color: Theme.muted; wrap: word-wrap; }
+        if !Pick.details : HorizontalLayout {
+            spacing: 8px;
+            Option { title: L.t("Проверить все", "Test all"); hint: Pick.all-hint; on: Pick.all-on; clicked => { Pick.all(true); } }
+            Option { title: L.t("Быстро", "Quick"); hint: Pick.quick-hint; on: Pick.quick-on; enabled: Pick.quick >= 2; clicked => { Pick.only-quick(); } }
+        }
+        if Pick.details : HorizontalLayout {
             spacing: 8px;
             Option { title: L.t("Обычный", "Standard"); hint: Pick.sites; on: !Pick.dpi; clicked => { Pick.mode(false); } }
             Option {
@@ -96,14 +112,18 @@ export component SetupBox inherits Modal {
             }
         }
         if Pick.warning != "" : Notice { text: Pick.warning; link: Pick.can-accept ? L.t("Исключения настроены, больше не спрашивать", "Exclusions are set, don't ask again") : ""; clicked => { Pick.accept-vpn(); } }
-        HorizontalLayout {
+        if !Pick.details : HorizontalLayout {
+            alignment: start; height: 20px;
+            Link { text: L.t("Подробнее: режим DPI и список стратегий", "Details: DPI mode and the strategy list"); clicked => { Pick.show-details(true); } }
+        }
+        if Pick.details : HorizontalLayout {
             spacing: 14px; height: 20px;
             Label { text: L.t("Какие проверить", "Which to test"); font-size: 13px; color: Theme.muted; horizontal-stretch: 1; }
             if Pick.quick >= 2 : Link { text: L.t("Быстро: лучших ", "Quick: best ") + Pick.quick; clicked => { Pick.only-quick(); } }
             Link { text: L.t("Все", "All"); clicked => { Pick.all(true); } }
             Link { text: L.t("Ни одной", "None"); clicked => { Pick.all(false); } }
         }
-        Rectangle {
+        if Pick.details : Rectangle {
             vertical-stretch: 1; min-height: 60px; border-radius: 12px; background: Theme.bg; clip: true;
             area := Flickable {
                 x: 6px; y: 6px; width: parent.width - 12px; height: parent.height - 12px;

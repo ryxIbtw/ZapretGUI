@@ -4,7 +4,7 @@ use super::sys::{self, oem, reg_get, reg_set, wide};
 use super::zapret::{Launch, Zapret};
 use std::io::Read;
 use std::os::windows::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::ptr::{null, null_mut};
 use std::time::{Duration, Instant};
@@ -55,9 +55,8 @@ pub fn service_strategy() -> Option<String> {
 
 // ---------- запуск ----------
 
-/// Останавливает прежний обход и запускает стратегию процессом или службой.
-pub fn start(z: &Zapret, strategy: &str, as_service: bool) -> Result<Started, String> {
-    // сначала всё, что может не получиться без остановки: прежний обход при ошибке продолжит работать
+/// Всё, что может не получиться ещё до остановки обхода: команда стратегии и файл winws.
+pub fn ready(z: &Zapret, strategy: &str) -> Result<(PathBuf, Launch), String> {
     let launch = z.launch(strategy)?;
     let exe = z.bin.join(&launch.exe);
     if !exe.is_file() {
@@ -71,6 +70,12 @@ pub fn start(z: &Zapret, strategy: &str, as_service: bool) -> Result<Started, St
         };
         return Err(format!("{}{}{old}", t("Не найден bin\\", "Not found: bin\\"), launch.exe));
     }
+    Ok((exe, launch))
+}
+
+/// Останавливает прежний обход и запускает стратегию процессом или службой.
+pub fn start(z: &Zapret, strategy: &str, as_service: bool) -> Result<Started, String> {
+    let (exe, launch) = ready(z, strategy)?; // прежний обход при ошибке продолжит работать
     stop();
     z.ensure_user_files().map_err(|e| e.to_string())?;
     let timestamps_enabled = tcp_timestamps() != Some(true); // как service.bat: включать, только если выключены

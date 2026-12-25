@@ -206,6 +206,36 @@ fn setup_window() {
     assert!(matches!(&f.c.effects()[0], Effect::Pick { mode: Mode::Standard, .. }));
 }
 
+/// Простой вид: «Проверить все» или «Быстро»; режимы и список — под «Подробнее», и это запоминается.
+#[test]
+fn simple_setup_window() {
+    let mut f = Fake::new("simple", "Strategy=general/Favorites=general (ALT10)|general (ALT2)", false);
+    f.c.open_setup(f.now);
+    assert!(!f.c.setup().unwrap().details);
+    assert_eq!(f.c.setup_choice(), (true, false), "сначала — все");
+    f.c.setup_quick();
+    assert_eq!((f.c.setup_choice(), f.c.setup_count().0), ((false, true), 2));
+    f.c.setup_flip(0);
+    assert_eq!(f.c.setup_choice(), (false, false), "свой набор — ни то ни другое");
+    f.c.setup_all(true);
+    assert_eq!(f.c.setup_choice(), (true, false));
+    assert_eq!((f.c.setup_minutes(24), f.c.setup_minutes(1)), (6, 1));
+    f.c.setup_mode(Mode::Dpi);
+    assert_eq!(f.c.setup_minutes(24), 7);
+    f.c.setup_details(true);
+    f.c.close_setup();
+    f.c.open_setup(f.now);
+    assert!(f.c.setup().unwrap().details, "запомнилось");
+    f.c.setup_details(false);
+    f.c.close_setup();
+    // для сравнения вторую стратегию выбирают в списке: он открыт, но это не запоминается
+    f.c.open_compare(f.now);
+    assert!(f.c.setup().unwrap().details);
+    f.c.close_setup();
+    f.c.open_setup(f.now);
+    assert!(!f.c.setup().unwrap().details);
+}
+
 #[test]
 fn strategies_page() {
     let mut f = Fake::new("page", "Strategy=general/Favorites=пропавшая|general", false);

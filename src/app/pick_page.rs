@@ -39,6 +39,7 @@ pub fn connect(ui: &MainWindow) {
     p.on_all(|on| with(|c| c.setup_all(on)));
     p.on_only_quick(|| with(Control::setup_quick));
     p.on_mode(|dpi| with(|c| c.setup_mode(if dpi { Mode::Dpi } else { Mode::Standard })));
+    p.on_show_details(|on| with(|c| c.setup_details(on)));
     p.on_accept_vpn(|| with(Control::accept_tunnel));
     p.on_start(|| with(Control::start_pick));
     p.on_close(|| with(Control::close_setup));
@@ -127,7 +128,20 @@ pub fn sync(ui: &MainWindow, c: &mut Control) {
         let (sites, own) = s.sites;
         p.set_sites(tf!("{}: {sites}. HTTP, TLS 1.2, TLS 1.3 и пинг", "{}: {sites}. HTTP, TLS 1.2, TLS 1.3 and ping", if own { t("сайты из targets.txt", "sites from targets.txt") } else { t("стандартные сайты Flowseal", "Flowseal's default sites") }).into());
         p.set_selected(n as i32);
-        p.set_count(tf!("Выбрано: {n}  ·  примерно до {min} мин", "Selected: {n}  ·  up to about {min} min").into());
+        let dpi = if p.get_dpi() && !s.details { t("  ·  режим DPI", "  ·  DPI mode") } else { "" };
+        p.set_count(tf!("Выбрано: {n}  ·  примерно до {min} мин{dpi}", "Selected: {n}  ·  up to about {min} min{dpi}").into());
+        p.set_details(s.details);
+        let (all, quick) = c.setup_choice();
+        p.set_all_on(all);
+        p.set_quick_on(quick);
+        let (n, min) = (c.strategies.len(), c.setup_minutes(c.strategies.len()));
+        p.set_all_hint(tf!("стратегий: {n}, примерно до {min} мин. Самый точный выбор", "{n} strategies, up to about {min} min. The most accurate choice").into());
+        let (n, min) = (s.quick.len(), c.setup_minutes(s.quick.len()));
+        p.set_quick_hint(if n >= 2 {
+            tf!("{n} лучших по прошлым подборам, статистике и избранному, примерно до {min} мин", "{n} best by past tests, statistics and favorites, up to about {min} min")
+        } else {
+            t("появится, когда программа узнает, какие стратегии у вас работают", "appears once the app knows which strategies work for you").into()
+        }.into());
         p.set_quick(s.quick.len() as i32);
         let (text, accept) = c.setup_warning().unwrap_or_default();
         p.set_warning(text.into());

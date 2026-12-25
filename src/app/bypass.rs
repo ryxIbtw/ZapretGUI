@@ -2,7 +2,7 @@
 use zcore::lang::t;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use zcore::control::{Job, JobDone, PickCheck, Seen, Sites, Target, restore};
+use zcore::control::{self, Job, JobDone, OffProbe, PickCheck, Seen, Sites, Target, restore};
 use zcore::flow_test::{self, Event, Mode, Outcome};
 use zcore::net::probe;
 use zcore::task::Task;
@@ -70,6 +70,15 @@ pub fn fix(f: &diag::Fix, z: &Zapret) -> Result<(), String> {
     f.apply(z, std::env::current_exe().ok().as_deref())
 }
 
+pub fn check_hosts() -> Result<diag::HostsDiff, String> {
+    diag::check_hosts()
+}
+
+/// Открывает файл в Блокноте: менять его или нет, решает человек.
+pub fn open_hosts() -> bool {
+    std::process::Command::new(sys::system_dir().join("notepad.exe")).arg(diag::hosts_file()).spawn().is_ok()
+}
+
 pub fn speed() -> Option<f64> {
     net_check::youtube_speed()
 }
@@ -81,6 +90,18 @@ pub fn clear_discord() -> usize {
 
 pub fn probe_site(url: &str) -> Option<u32> {
     probe(url, Duration::from_secs(8))
+}
+
+/// Проверяет сайт с ненадолго выключенным обходом.
+pub fn probe_off(z: &Zapret, url: &str, strategy: &str, service: bool) -> (OffProbe, Result<Option<u32>, String>) {
+    // стратегия не читается или нет winws — обход лучше не выключать вовсе
+    if let Err(e) = winws::ready(z, strategy) {
+        return (OffProbe::default(), Err(e));
+    }
+    let vpn = diag::tunnel_vpn();
+    let probe = || probe(url, Duration::from_secs(6));
+    let (r, started) = control::probe_off(stop, || start(z, strategy, service), probe, Duration::from_secs(3));
+    (OffProbe { vpn, ..r }, started)
 }
 
 /// Свежий список IP-адресов от Flowseal — тот же адрес, что в service.bat.

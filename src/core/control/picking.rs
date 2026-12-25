@@ -30,6 +30,8 @@ pub struct Setup {
     pub sites: (usize, bool),
     /// None — ещё проверяется.
     pub check: Option<PickCheck>,
+    /// Показаны режимы и список стратегий, а не только «Проверить все» и «Быстро».
+    pub details: bool,
 }
 
 /// Идущий подбор.
@@ -267,6 +269,7 @@ impl Control {
             quick: self.quick_list(now),
             sites: (own.as_ref().map_or_else(|| flow_test::load_targets(&self.z).len(), Vec::len), own.is_some()),
             check: None,
+            details: self.prefs.flag("PickDetails", false),
         });
         self.out.push(Effect::CheckPick);
     }
@@ -276,6 +279,7 @@ impl Control {
         self.open_setup(now);
         if let Some(s) = &mut self.setup {
             s.on = self.strategies.iter().map(|n| *n == self.selected).collect();
+            s.details = true; // вторую стратегию выбирают в списке
         }
     }
 
@@ -292,6 +296,21 @@ impl Control {
 
     pub fn close_setup(&mut self) {
         self.setup = None;
+    }
+
+    /// «Подробнее» и «Простой вид»: выбор запоминается.
+    pub fn setup_details(&mut self, on: bool) {
+        if let Some(s) = &mut self.setup {
+            s.details = on;
+            self.save("PickDetails", if on { "1" } else { "0" });
+        }
+    }
+
+    /// Отмечены все стратегии и отмечены ровно лучшие.
+    pub fn setup_choice(&self) -> (bool, bool) {
+        let Some(s) = &self.setup else { return (false, false) };
+        let all = s.on.iter().all(|on| *on);
+        (all, !all && self.strategies.iter().zip(&s.on).all(|(n, on)| s.quick.contains(n) == *on))
     }
 
     pub fn setup_flip(&mut self, i: usize) {
@@ -369,10 +388,15 @@ impl Control {
 
     /// Сколько выбрано и сколько минут это займёт.
     pub fn setup_count(&self) -> (usize, usize) {
-        let Some(s) = &self.setup else { return (0, 0) };
-        let n = s.on.iter().filter(|on| **on).count();
+        let n = self.setup.as_ref().map_or(0, |s| s.on.iter().filter(|on| **on).count());
+        (n, self.setup_minutes(n))
+    }
+
+    /// Сколько минут займут n стратегий.
+    pub fn setup_minutes(&self, n: usize) -> usize {
+        let dpi = self.setup.as_ref().is_some_and(|s| s.mode == Mode::Dpi);
         // запуск около 1,5 с и три проверки по 4 с (обычный) или по 5 с (DPI), сайты проверяются одновременно
-        (n, (n * if s.mode == Mode::Dpi { 17 } else { 14 }).div_ceil(60).max(1))
+        (n * if dpi { 17 } else { 14 }).div_ceil(60).max(1)
     }
 
     /// До пяти стратегий, которые раньше были лучшими: по прошлым подборам, статистике и избранному.

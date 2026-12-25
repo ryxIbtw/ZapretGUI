@@ -153,7 +153,7 @@ fn check_a_site_and_add_it() {
     assert_eq!(f.c.effects(), [Effect::Probe("https://blocked.com/path".into())]);
     f.c.probed(None);
     assert_eq!(f.c.site_check().unwrap().result, Some(None));
-    f.c.add_checked_site(f.now);
+    f.c.add_checked_site(f.now, EditKind::Domains);
     assert_eq!(f.starts(), ["general"]);
     assert!(f.read(r"lists\list-general-user.txt").contains("blocked.com"));
     f.up();
@@ -164,6 +164,170 @@ fn check_a_site_and_add_it() {
     assert_eq!(probes(f.c.effects()), 1);
     f.c.probed(Some(90));
     assert!(f.c.site_check().unwrap().text.text.contains("открывается · 90 мс"));
+}
+
+/// Обход возвращается всегда: сайт открылся или нет, включился обход с первого раза или с третьего.
+#[test]
+fn bypass_comes_back_after_the_check() {
+    use std::cell::{Cell, RefCell};
+    let run = |site: [Option<u32>; 2], fails: usize| {
+        let (log, probes, tries) = (RefCell::new(String::new()), Cell::new(0), Cell::new(0));
+        let start = || {
+            log.borrow_mut().push('+');
+            tries.set(tries.get() + 1);
+            if tries.get() > fails { Ok(Some(5)) } else { Err("нет".to_string()) }
+        };
+        let probe = || {
+            log.borrow_mut().push('?');
+            probes.set(probes.get() + 1);
+            site[probes.get() - 1]
+        };
+        let (p, r) = probe_off(|| log.borrow_mut().push('-'), start, probe, std::time::Duration::ZERO);
+        (log.take(), p.ms, p.again, r.is_ok())
+    };
+    assert_eq!(run([None, None], 0), ("-?+".into(), None, None, true));
+    assert_eq!(run([Some(9), None], 0), ("-?+?".into(), Some(9), None, true));
+    assert_eq!(run([Some(9), Some(8)], 2), ("-?+++?".into(), Some(9), Some(8), true));
+    assert_eq!(run([Some(9), Some(8)], 3), ("-?+++".into(), Some(9), None, false));
+}
+
+#[test]
+fn site_without_bypass() {
+    let start = |name: &str, ini: &str| {
+        let mut f = Fake::new(name, &format!("RunPid=7/RunStrategy=general (ALT)/{ini}"), true);
+        fs::write(f.dir.join(r"lists\list-exclude.txt"), "twitch.tv\r\n").unwrap();
+        fs::write(f.dir.join(r"lists\list-general.txt"), "known.com\r\n").unwrap();
+        f.c.effects();
+        f
+    };
+    // спросить про сайт и дождаться ответа; stop — чем закончилась проверка без обхода
+    let ask = |f: &mut Fake, site: &str, p: OffProbe| {
+        f.c.check_site(site);
+        f.c.probed(None);
+        assert!(f.c.site_check().unwrap().can_try_off, "{site}");
+        f.c.effects();
+        f.c.try_without_bypass();
+        let want = Effect::ProbeOff { url: format!("https://{site}"), strategy: "general (ALT)".into(), service: false };
+        assert_eq!(f.c.effects(), [want], "включится то, что работало, а не то, что выбрано");
+        assert!(f.c.busy() && f.c.site_check().unwrap().busy);
+        f.c.try_without_bypass(); // второй щелчок ничего не делает
+        assert!(f.c.effects().is_empty());
+        f.c.probed_off(f.now, &p, Ok(Some(7)), &f.seen);
+        assert!(!f.c.busy() && f.c.running());
+        f.c.effects();
+        let s = f.c.site_check().unwrap();
+        (s.text.text.clone(), s.can_add, s.can_exclude)
+    };
+    let off = |ms, again| OffProbe { ms, again, vpn: None };
+    let mut f = start("off", "");
+    let (text, add, exclude) = ask(&mut f, "shop.com", off(None, None));
+    assert!(text.contains("не открывается и без обхода") && text.contains("«Мои домены»") && add && !exclude, "{text}");
+    let (text, add, exclude) = ask(&mut f, "www.known.com", off(None, None));
+    assert!(text.contains("другую стратегию") && !add && !exclude, "{text}");
+    let (text, add, exclude) = ask(&mut f, "twitch.tv", off(None, None));
+    assert!(text.contains("не помогут") && !add && !exclude, "{text}");
+    let (text, add, exclude) = ask(&mut f, "twitch.tv", off(Some(50), None));
+    assert!(text.contains("уже стоит в исключениях") && !add && !exclude, "{text}");
+    let (text, add, exclude) = ask(&mut f, "shop.com", off(Some(50), Some(60)));
+    assert!(text.contains("случайный сбой") && !add && !exclude, "{text}");
+    let (text, ..) = ask(&mut f, "shop.com", OffProbe { ms: Some(50), again: None, vpn: Some("Happ".into()) });
+    assert!(text.contains("Работает VPN"), "{text}");
+
+    // ломает обход: сайт — в «Исключения», обход перезапущен, через 10 секунд новая проверка
+    let (text, add, exclude) = ask(&mut f, "shop.com", off(Some(50), None));
+    assert!(text.contains("без обхода открывается, а с ним нет") && !add && exclude, "{text}");
+    f.c.add_checked_site(f.now, EditKind::Exclude);
+    assert!(f.read(r"lists\list-exclude-user.txt").contains("shop.com") && f.journal().contains("Добавлено в «Исключения»: shop.com"));
+    assert_eq!(f.starts().len(), 1);
+    f.up();
+    f.c.tick(f.now.add_secs(11), &f.seen, || false);
+    assert!(f.c.effects().contains(&Effect::Probe("https://shop.com".into())));
+    f.c.probed(None);
+    let s = f.c.site_check().unwrap();
+    assert!(s.text.text.contains("уже стоит в исключениях") && !s.can_try_off, "не советовать убрать то, что сами добавили: {}", s.text.text);
+
+    // обход не включился обратно: сказано прямо, дальше его поднимает сторож
+    let mut f = start("off-fail", "");
+    f.c.check_site("shop.com");
+    f.c.probed(None);
+    f.c.try_without_bypass();
+    f.seen.pids.clear();
+    f.c.probed_off(f.now, &off(Some(50), None), Err("ошибка".into()), &f.seen);
+    assert!(f.c.site_check().unwrap().text.text.contains("не включился обратно") && !f.c.running());
+    f.c.effects();
+    f.c.tick(f.now.add_secs(11), &f.seen, || false);
+    assert_eq!(f.starts().len(), 1);
+
+    // до выключения дело не дошло: обход работает, как работал
+    let mut f = start("off-early", "");
+    f.c.check_site("shop.com");
+    f.c.probed(None);
+    f.c.try_without_bypass();
+    f.c.probed_off(f.now, &off(None, None), Err("нет файла".into()), &f.seen);
+    assert!(f.c.running() && !f.c.busy());
+    assert_eq!(f.c.site_check().unwrap().text.text, "Проверить без обхода не вышло: нет файла");
+
+    // предлагать нечего: обход выключен или неизвестно, что включать обратно
+    for (name, ini, on) in [("off-off", "", false), ("off-unknown", "RunPid=1", true)] {
+        let mut f = Fake::new(name, ini, on);
+        f.c.check_site("shop.com");
+        f.c.probed(None);
+        assert!(!f.c.site_check().unwrap().can_try_off, "{name}");
+    }
+}
+
+#[test]
+fn excluded_sites_are_explained() {
+    let mut f = Fake::new("excl", "", false);
+    fs::write(f.dir.join(r"lists\list-exclude.txt"), "# сайты\r\nTwitch.tv\r\n^exact.com\r\n\r\ndomain.example.abc\r\n").unwrap();
+    fs::write(f.dir.join(r"lists\list-exclude-user.txt"), "mine.com\r\n").unwrap();
+    let said = |f: &mut Fake| f.c.effects().into_iter().find_map(|e| if let Effect::Say(s, bad) = e { Some((s, bad)) } else { None }).unwrap();
+
+    // проверка сайта: «Мои домены» не предлагаются, когда они не помогут
+    for (site, why, add) in [
+        ("www.twitch.tv", "исключениях самого zapret", false),
+        ("mine.com", "ваших «Исключениях»", false),
+        ("exact.com", "исключениях самого zapret", false),
+        ("sub.exact.com", "добавьте его в «Мои домены»", true),
+        ("nottwitch.tv", "добавьте его в «Мои домены»", true),
+        ("domain.example.abc", "добавьте его в «Мои домены»", true),
+    ] {
+        f.c.check_site(site);
+        assert!(!f.c.site_check().unwrap().can_add, "{site}: ещё проверяется");
+        f.c.probed(None);
+        let s = f.c.site_check().unwrap();
+        assert!(s.text.text.contains(why), "{site}: {}", s.text.text);
+        assert_eq!(s.can_add, add, "{site}");
+    }
+    f.c.check_site("twitch.tv");
+    f.c.probed(Some(50));
+    assert!(!f.c.site_check().unwrap().text.text.contains("исключениях"), "сайт открылся — объяснять нечего");
+    f.c.effects();
+
+    // добавление из буфера: сайт добавлен, но сказано, что это не подействует
+    assert!(f.c.add_domains("https://www.twitch.tv/x"));
+    let (text, bad) = said(&mut f);
+    assert!(bad && text.contains("Добавлено") && text.contains("Обход не тронет: www.twitch.tv"), "{text}");
+    f.c.add_domains("www.twitch.tv");
+    let (text, bad) = said(&mut f);
+    assert!(bad && text.contains("уже есть") && text.contains("Обход не тронет"), "{text}");
+    assert!(f.c.add_domains("other.com"));
+    let (text, bad) = said(&mut f);
+    assert_eq!((text.as_str(), bad), ("Добавлено в «Мои домены»: other.com", false));
+
+    // окно списка: сразу при открытии, при добавлении и из файла
+    let note = |f: &Fake| f.c.editor().unwrap().note.text.clone();
+    f.c.open_editor(EditKind::Domains);
+    assert!(note(&f).contains("Обход не тронет: www.twitch.tv —"), "{}", note(&f));
+    assert!(f.c.edit_add("fine.com") && note(&f).is_empty());
+    assert!(f.c.edit_add("mine.com, m.twitch.tv"));
+    assert!(note(&f).contains("m.twitch.tv — есть в исключениях самого zapret") && note(&f).contains("mine.com — есть в ваших"), "{}", note(&f));
+    f.c.edit_import("clips.twitch.tv\r\nok.com");
+    assert!(note(&f).starts_with("Добавлено: 2") && note(&f).contains("Обход не тронет: clips.twitch.tv —"), "{}", note(&f));
+    f.c.close_editor();
+    f.c.open_editor(EditKind::Exclude);
+    f.c.edit_add("twitch.tv");
+    assert!(note(&f).is_empty(), "в самих исключениях предупреждать не о чем");
 }
 
 #[test]

@@ -6,7 +6,7 @@ use super::bypass;
 use super::demo as bypass;
 use super::{dialog_page, about_page, diag_page, home_page, journal_page, lists_page, look, pick_page, scheme, search, settings_page, stats_page, tray};
 use super::tray::{CMD_EXIT, CMD_OPEN, Handler, Item, Tray, Waker};
-use crate::{Flyout, Home, L, MainWindow, Theme};
+use crate::{Config, Flyout, Home, L, MainWindow, Theme};
 use slint::ComponentHandle;
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
 use std::time::Duration;
-use zcore::control::{Control, Effect, JobDone, Notice, PickCheck, Picked, Seen, Sites, conclude};
+use zcore::control::{Control, Effect, JobDone, Notice, OffProbe, PickCheck, Picked, Seen, Sites, conclude};
 use zcore::dt::Dt;
 use zcore::flow_test::Event;
 use zcore::prefs::Prefs;
@@ -33,6 +33,7 @@ const CMD_STRATEGY: usize = 10_000;
 
 enum Answer {
     Done(Result<Option<u32>, String>, Seen),
+    ProbedOff(OffProbe, Result<Option<u32>, String>, Seen),
     Sites(Sites),
     VideoServer(String),
     Problem(String, String),
@@ -146,6 +147,12 @@ impl App {
                 Effect::CancelPick => self.cancel.store(true, Ordering::Relaxed),
                 Effect::CheckScheduled => self.work(bypass::pick_check, |a, p| a.c.scheduled_checked(Dt::now(), &p)),
                 Effect::Probe(url) => self.work(move || bypass::probe_site(&url), |a, ms| a.c.probed(ms)),
+                Effect::ProbeOff { url, strategy, service } => {
+                    self.op = Some(self.send(move || {
+                        let (p, r) = bypass::probe_off(&z, &url, &strategy, service);
+                        Answer::ProbedOff(p, r, bypass::seen(&programs))
+                    }));
+                }
                 Effect::FetchIpset(auto) => self.work(bypass::fetch_ipset, move |a, r| a.c.ipset_fetched(Dt::now(), r, auto)),
                 Effect::SetTask(task, on) => self.work(
                     move || {
@@ -202,6 +209,12 @@ impl App {
                     }
                 }
                 Effect::Hotkey(keys) => self.hotkey(keys),
+                Effect::ShowBypassSettings => {
+                    if let Some(ui) = self.window() {
+                        ui.global::<Config>().set_tab(1);
+                        ui.set_page(6);
+                    }
+                }
                 Effect::ShowDiagnostics => {
                     if let Some(ui) = self.window() {
                         ui.set_page(4);
@@ -299,6 +312,10 @@ impl App {
                 Answer::Done(r, seen) => {
                     self.op = None;
                     self.c.finished(Dt::now(), r, &seen);
+                }
+                Answer::ProbedOff(p, r, seen) => {
+                    self.op = None;
+                    self.c.probed_off(Dt::now(), &p, r, &seen);
                 }
                 Answer::Sites(s) => self.c.checked(Dt::now(), s),
                 Answer::VideoServer(host) => self.c.log(tf!("Сервер видео YouTube: {host}", "YouTube video server: {host}")),

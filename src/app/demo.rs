@@ -1,11 +1,11 @@
 //! Вместо `bypass` в сборке для показа (`--features demo`): ничего не запускает и в сеть не ходит.
-//! Стратегии с «ALT2» не открывают YouTube, с «ALT3» — не запускаются.
+//! Стратегии с «ALT2» не открывают YouTube, с «EXP» — только видео, с «ALT3» — не запускаются.
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
-use zcore::control::{Job, JobDone, PickCheck, Seen, Sites, Target};
-use zcore::diag::{Fix, Item, Level};
+use zcore::control::{self, Job, JobDone, OffProbe, PickCheck, Seen, Sites, Target};
+use zcore::diag::{self, Fix, HostsDiff, Item, Level};
 use zcore::flow_test::{self, Bypass, Event, Mode, Outcome, pick_with};
 use zcore::pick::PickResult;
 use zcore::task::Task;
@@ -41,7 +41,7 @@ pub fn check(own: &[String], _: impl FnOnce(&str) + Send + 'static) -> Sites {
     let on = ON.lock().unwrap().clone();
     let yt = on.as_ref().is_some_and(|(s, _)| !s.contains("ALT2"));
     let r = |ok: bool, ms| ok.then_some(ms);
-    let ms = vec![r(yt, 124), r(true, 96), r(yt, 141), r(on.is_some(), 88), r(on.is_some(), 102), r(on.is_some(), 79)];
+    let ms = vec![r(yt, 124), r(true, 96), r(yt && !on.as_ref().is_some_and(|(s, _)| s.contains("EXP")), 141), r(on.is_some(), 88), r(on.is_some(), 102), r(on.is_some(), 79)];
     Sites { ms, fails: String::new(), net: true, fake: None, own: own.iter().map(|_| Some(210)).collect() }
 }
 
@@ -99,6 +99,18 @@ pub fn fix(f: &Fix, _: &Zapret) -> Result<(), String> {
     Ok(())
 }
 
+/// Настоящий hosts не читает и ничего не скачивает.
+pub fn check_hosts() -> Result<HostsDiff, String> {
+    std::thread::sleep(Duration::from_millis(600));
+    let sites = ["web.telegram.org", "t.me", "telegram.org", "my.telegram.org", "desktop.telegram.org", "discord.com", "updates.discord.com", "cdn.discordapp.com"];
+    let list: Vec<String> = sites.iter().map(|s| format!("192.0.2.1 {s}")).collect();
+    diag::hosts_diff("127.0.0.1 localhost\n198.51.100.7 discord.com\n", &list.join("\n"))
+}
+
+pub fn open_hosts() -> bool {
+    false
+}
+
 pub fn speed() -> Option<f64> {
     std::thread::sleep(Duration::from_millis(500));
     Some(5321.0)
@@ -108,10 +120,21 @@ pub fn clear_discord() -> usize {
     1
 }
 
-/// Сайты с «block» в названии «не открываются».
+/// Сайты с «block» в названии «не открываются», с «broken» — не открываются при включённом обходе.
 pub fn probe_site(url: &str) -> Option<u32> {
     std::thread::sleep(Duration::from_millis(400));
-    (!url.contains("block")).then_some(137)
+    (!url.contains("block") && !url.contains("broken")).then_some(137)
+}
+
+/// «block» не открывается и без обхода, «broken» открывается только без него.
+pub fn probe_off(z: &Zapret, url: &str, strategy: &str, service: bool) -> (OffProbe, Result<Option<u32>, String>) {
+    let stop = || *ON.lock().unwrap() = None;
+    let probe = || {
+        std::thread::sleep(Duration::from_millis(900));
+        let on = ON.lock().unwrap().is_some();
+        (!url.contains("block") && !(on && url.contains("broken"))).then_some(137)
+    };
+    control::probe_off(stop, || start(z, strategy, service), probe, Duration::from_millis(300))
 }
 
 pub fn fetch_ipset() -> Result<String, String> {

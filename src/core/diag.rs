@@ -128,7 +128,7 @@ pub fn run(z: &Zapret, app: &Path, accepted_vpn: &str) -> Vec<Item> {
         )
     });
     list.extend(folder_checks(z, app, std::env::var("OneDrive").ok().as_deref()));
-    if let Ok(text) = super::read_text(&sys::system_dir().join(r"drivers\etc\hosts")) {
+    if let Ok(text) = super::read_text(&hosts_file()) {
         list.push(hosts_item(&text));
     }
     if winws::driver_loaded() && winws::running().is_empty() {
@@ -246,6 +246,83 @@ pub fn hosts_item(text: &str) -> Item {
     } else {
         ok(t("Файл hosts в порядке", "hosts file is fine"))
     }
+}
+
+/// Список Flowseal для hosts — тот же адрес, что в service.bat.
+pub const HOSTS_URL: &str = "https://raw.githubusercontent.com/Flowseal/zapret-discord-youtube/refs/heads/main/.service/hosts";
+
+/// Чем файл hosts отличается от списка Flowseal. Программа только показывает: сам файл она не меняет.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HostsDiff {
+    /// Строки, которых не хватает, — в том виде, в каком их вставляют в файл.
+    pub lines: Vec<String>,
+    /// Для чего они и сколько там сайтов.
+    pub missing: Vec<(&'static str, usize)>,
+    /// Сайты, у которых в файле другие адреса: старые строки надо убрать.
+    pub other: Vec<String>,
+}
+
+/// Строки «адрес сайт сайт…» без комментариев; всё непохожее пропускается.
+fn hosts_entries(text: &str) -> Vec<(IpAddr, String)> {
+    let host = |h: &str| h.contains('.') && h.len() < 254 && h.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'));
+    let line = |l: &str| {
+        let mut words = l.split('#').next().unwrap_or_default().split_whitespace();
+        let ip: Option<IpAddr> = words.next().and_then(|w| w.parse().ok());
+        let names: Vec<String> = words.filter(|w| host(w)).map(str::to_ascii_lowercase).collect();
+        ip.into_iter().flat_map(move |ip| names.clone().into_iter().map(move |n| (ip, n))).collect::<Vec<_>>()
+    };
+    text.lines().flat_map(line).collect()
+}
+
+/// mine — файл этого компьютера, list — скачанный список. Сайту хватает любого адреса из списка.
+pub fn hosts_diff(mine: &str, list: &str) -> Result<HostsDiff, String> {
+    let (mine, list) = (hosts_entries(mine), hosts_entries(list));
+    if list.is_empty() {
+        return Err(t("в списке Flowseal нет ни одной понятной строки", "Flowseal's list has no readable lines").into());
+    }
+    let mut d = HostsDiff::default();
+    let mut seen = std::collections::HashSet::new();
+    for (_, name) in &list {
+        if !seen.insert(name) {
+            continue;
+        }
+        let want: Vec<IpAddr> = list.iter().filter(|(_, n)| n == name).map(|(ip, _)| *ip).collect();
+        let have: Vec<IpAddr> = mine.iter().filter(|(_, n)| n == name).map(|(ip, _)| *ip).collect();
+        // Windows берёт адреса по порядку: чужой адрес мешает, даже если правильный тоже есть
+        let wrong = have.iter().any(|ip| !want.contains(ip));
+        if !have.is_empty() && !wrong {
+            continue;
+        }
+        if wrong {
+            d.other.push(name.clone());
+        }
+        if !have.iter().any(|ip| want.contains(ip)) {
+            d.lines.extend(want.iter().map(|ip| format!("{ip} {name}")));
+            let group = match name.as_str() {
+                n if n.contains("discord") => "Discord",
+                n if ["telegram", "t.me", "telesco.pe"].iter().any(|w| n.contains(w)) => "Telegram",
+                _ => t("другое", "other"),
+            };
+            match d.missing.iter_mut().find(|(g, _)| *g == group) {
+                Some((_, n)) => *n += 1,
+                None => d.missing.push((group, 1)),
+            }
+        }
+    }
+    Ok(d)
+}
+
+pub fn hosts_file() -> std::path::PathBuf {
+    sys::system_dir().join(r"drivers\etc\hosts")
+}
+
+/// Скачивает список и сверяет с файлом этого компьютера.
+pub fn check_hosts() -> Result<HostsDiff, String> {
+    let mine = match super::read_text(&hosts_file()) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        r => r.map_err(|e| format!("{}{e}", t("файл hosts не читается: ", "the hosts file is unreadable: ")))?,
+    };
+    hosts_diff(&mine, &net::download(HOSTS_URL, "ZapretGUI", "", Duration::from_secs(15), 1_000_000)?)
 }
 
 // ---------- папка zapret ----------

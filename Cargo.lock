@@ -5231,7 +5231,7 @@ dependencies = [
 
 [[package]]
 name = "zapretgui"
-version = "4.1.1"
+version = "4.2.0"
 dependencies = [
  "crc32fast",
  "i-slint-backend-winit",

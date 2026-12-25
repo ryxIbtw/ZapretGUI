@@ -256,6 +256,85 @@ fn broken_sites_warn_once_and_recover() {
     assert_eq!(f.notices().len(), 2);
 }
 
+const NO_VIDEO: [Option<u32>; 6] = [Some(100), Some(100), None, Some(100), Some(100), Some(100)];
+
+/// zapret 2 с YouTube WS; стратегия ALT2 его не подключает.
+fn with_ws(name: &str, ini: &str, mode: &str) -> Fake {
+    let f = Fake::new(name, ini, Seen::default());
+    fs::write(f.dir.join("service.bat"), "set \"LOCAL_VERSION=2.0.0\"\r\n:youtube_ws_mode\r\n").unwrap();
+    for s in ["general", "general (ALT)"] {
+        fs::write(f.dir.join(format!("{s}.bat")), "\"%BIN%winws2.exe\" %YoutubeWSProfile% --x\r\n").unwrap();
+    }
+    f.c.z.set_ws_mode(mode).unwrap();
+    f
+}
+
+#[test]
+fn video_failure_points_to_youtube_ws() {
+    let mut f = with_ws("video", "", "ws-disorder");
+    f.run(NO_VIDEO);
+    let h = f.c.headline();
+    assert_eq!(h.title, "Видео YouTube не грузится");
+    assert_eq!(h.sub, "попробуйте другой режим YouTube WS или смените стратегию");
+    let b = f.c.top_banner().unwrap().0.clone();
+    assert_eq!(b.text, "Сайт YouTube открывается, а видео не грузится: попробуйте другой режим YouTube WS");
+    assert_eq!(b.action, Some(BannerAction::Ws));
+    f.pass(61);
+    f.sites(NO_VIDEO);
+    let (title, text) = f.log.iter().find_map(|e| if let Effect::Notify(_, a, b) = e { Some((a.clone(), b.clone())) } else { None }).unwrap();
+    assert_eq!(title, "Видео YouTube не грузится");
+    assert_eq!(text, "Сайт открывается. Откройте программу и попробуйте другой режим YouTube WS");
+    f.c.banner_action(f.now);
+    assert_eq!(f.drain(), [Effect::ShowBypassSettings]);
+    assert_eq!(f.c.z.ws_mode(), "ws-disorder", "режим сама не меняет");
+
+    // не открывается что-то ещё — дело не в видео
+    for ms in [NO_YT, [Some(1), Some(1), None, None, Some(1), Some(1)], [Some(1), None, None, Some(1), Some(1), Some(1)]] {
+        f.pass(61);
+        f.sites(ms);
+        assert!(!f.c.headline().title.contains("Видео"), "{ms:?}");
+        assert!(f.c.headline().sub.starts_with("смените стратегию"));
+    }
+}
+
+#[test]
+fn video_advice_fits_the_setup() {
+    let banner = |f: &Fake| f.c.top_banner().map(|(b, _)| (b.text.clone(), b.action)).unwrap();
+    // WS выключен, его плитка на главной: в настройках его нет, вести туда незачем
+    let mut f = with_ws("video-off", "Tiles=ws,game", "disabled");
+    f.run(NO_VIDEO);
+    assert_eq!(f.c.headline().sub, "включите YouTube WS или смените стратегию");
+    assert_eq!(banner(&f), ("Сайт YouTube открывается, а видео не грузится: включите YouTube WS".into(), None));
+
+    // стратегия без WS и zapret без WS: режим не поможет
+    let old = Fake::new("video-old", "", Seen::default());
+    for mut f in [with_ws("video-alt2", "Strategy=general (ALT2)", "ws-disorder"), old] {
+        f.run(NO_VIDEO);
+        assert_eq!(f.c.headline().title, "Видео YouTube не грузится");
+        assert!(f.c.headline().sub.starts_with("смените стратегию"));
+        assert_eq!(banner(&f), ("Сайт YouTube открывается, а видео не грузится: попробуйте другую стратегию".into(), Some(BannerAction::Pick)));
+    }
+
+    // работало и сломалось: та же строка с кнопкой, один раз
+    let mut f = with_ws("video-later", "", "ws-fake");
+    f.run(GOOD);
+    f.pass(61);
+    f.sites(NO_VIDEO);
+    assert_eq!(banner(&f).1, Some(BannerAction::Ws));
+    f.c.close_banner();
+    f.pass(61);
+    f.sites(NO_VIDEO);
+    assert!(f.c.top_banner().is_none(), "закрытая строка не возвращается");
+    f.pass(61);
+    f.sites(GOOD);
+    f.pass(61);
+    f.sites(NO_VIDEO);
+    assert!(f.c.top_banner().is_some());
+    f.pass(61);
+    f.sites(GOOD);
+    assert!(f.c.top_banner().is_none());
+}
+
 #[test]
 fn old_warning_goes_away_with_the_bypass() {
     let mut f = Fake::new("banner", "", Seen::default());

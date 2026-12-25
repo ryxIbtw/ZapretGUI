@@ -1,9 +1,16 @@
 //! Окно со списком: домены и адреса, сайты для подбора, свои сервисы, программы, профили. И «Проверить сайт».
 use super::*;
 use crate::flow_test::{load_targets, save_targets};
-use crate::list_file::{UserList, normalize, site_url};
+use crate::list_file::{Excluded, UserList, domains_in, normalize, site_url};
 use crate::profile::{self, Profile};
+use crate::tf;
 use std::path::PathBuf;
+
+const IN_ZAPRET: Text = Text("сайт есть в исключениях самого zapret (lists\\list-exclude.txt)", "the site is in zapret's own exclusions (lists\\list-exclude.txt)");
+const EXCLUDED_YET_BROKEN: Text = Text(
+    " без обхода открывается, а с ним нет, хотя уже стоит в исключениях. Выключите игровой фильтр и IPSet или смените стратегию.",
+    " opens without the bypass but not with it, although it is already excluded. Turn the game filter and IPSet off or switch the strategy.",
+);
 
 /// Больше строк в окне сразу не показывается: рисовать тысячи незачем, для них есть поиск.
 pub const SHOWN: usize = 200;
@@ -102,7 +109,48 @@ pub struct SiteCheck {
     /// None — ещё не проверен или добавлен и ждёт новой проверки.
     pub result: Option<Option<u32>>,
     pub text: Cell,
+    /// Не открылся, и «Мои домены» могут помочь.
+    pub can_add: bool,
+    /// Не открылся при включённом обходе: можно узнать, открывается ли без него.
+    pub can_try_off: bool,
+    /// Без обхода открывается, а с ним нет, и «Исключения» могут помочь.
+    pub can_exclude: bool,
+    /// Уже известно, что без обхода сайт открывается.
+    opens_off: bool,
     recheck: Option<Dt>,
+}
+
+/// Что показала проверка с ненадолго выключенным обходом.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OffProbe {
+    pub ms: Option<u32>,
+    /// Ещё раз, когда обход вернулся: первая неудача могла быть случайной. Нужен, только если без обхода сайт открылся.
+    pub again: Option<u32>,
+    /// Работает VPN в режиме TUN.
+    pub vpn: Option<String>,
+}
+
+/// Выключает обход, проверяет сайт и включает обход обратно — что бы ни показала проверка.
+pub fn probe_off(
+    stop: impl FnOnce(),
+    mut start: impl FnMut() -> Result<Option<u32>, String>,
+    probe: impl Fn() -> Option<u32>,
+    pause: std::time::Duration,
+) -> (OffProbe, Result<Option<u32>, String>) {
+    stop();
+    let ms = probe();
+    let mut started = start();
+    for _ in 0..2 {
+        if started.is_err() {
+            std::thread::sleep(pause);
+            started = start();
+        }
+    }
+    let again = ms.filter(|_| started.is_ok()).and_then(|_| {
+        std::thread::sleep(pause); // обход начинает действовать не сразу
+        probe()
+    });
+    (OffProbe { ms, again, vpn: None }, started)
 }
 
 impl Control {
@@ -128,8 +176,39 @@ impl Control {
         } else if kind == EditKind::Targets {
             e.pairs = load_targets(&self.z).into_iter().map(|x| (x.name, x.url.unwrap_or_else(|| format!("PING:{}", x.ping)))).collect();
         }
+        if kind == EditKind::Domains && let Some(note) = self.excluded_note(&e.list.items) {
+            e.note = cell(note, Tone::Warn);
+        }
         self.editor = Some(e);
         self.sync_pairs();
+    }
+
+    /// В исключениях самого zapret и в «Исключениях» человека.
+    fn exclusions(&self) -> (Excluded, Excluded) {
+        (Excluded::load(&self.z.lists.join("list-exclude.txt")), Excluded::load(&self.list_path(EditKind::Exclude)))
+    }
+
+    /// Какие из этих сайтов обход не тронет, даже если они есть в «Моих доменах», и почему.
+    fn excluded_note(&self, hosts: &[String]) -> Option<String> {
+        let (zapret, own) = self.exclusions();
+        let (mut a, mut b) = (Vec::new(), Vec::new());
+        for h in hosts {
+            if zapret.has(h) {
+                a.push(h.as_str());
+            } else if own.has(h) {
+                b.push(h.as_str());
+            }
+        }
+        let part = |v: Vec<&str>, why: &str| {
+            let more = if v.len() > 4 { "…" } else { "" };
+            (!v.is_empty()).then(|| format!("{}{}{more}{why}", t("Обход не тронет: ", "The bypass won't touch: "), v[..v.len().min(4)].join(", ")))
+        };
+        let notes = [
+            part(a, t(" — есть в исключениях самого zapret (lists\\list-exclude.txt).", " — listed in zapret's own exclusions (lists\\list-exclude.txt).")),
+            part(b, t(" — есть в ваших «Исключениях», уберите оттуда.", " — listed in your Exclusions, remove it there.")),
+        ];
+        let text = notes.into_iter().flatten().collect::<Vec<_>>().join(" ");
+        (!text.is_empty()).then_some(text)
     }
 
     /// Списки, которые живут в настройках, перечитываются после каждого изменения.
@@ -199,7 +278,8 @@ impl Control {
             EditKind::Domains | EditKind::Exclude | EditKind::Ips => {
                 let ip = kind == EditKind::Ips;
                 let r = e.list.add_from(text, ip);
-                e.dirty |= r.added > 0;
+                let added = r.added > 0;
+                e.dirty |= added;
                 e.fixable = false;
                 e.query.clear();
                 if !r.bad.is_empty() {
@@ -209,7 +289,10 @@ impl Control {
                 } else if r.dup > 0 {
                     e.note = cell(t("Уже есть в списке", "Already in the list"), Tone::Warn);
                 }
-                r.added > 0
+                if kind == EditKind::Domains && r.bad.is_empty() && let Some(note) = self.excluded_note(&domains_in(text)) {
+                    self.edit_note(note, Tone::Warn);
+                }
+                added
             }
             EditKind::Targets => {
                 let Some((url, host)) = site_url(text) else {
@@ -343,7 +426,11 @@ impl Control {
             e.dirty |= r.added > 0;
             let bad = if r.bad.is_empty() { String::new() } else { format!("{}{}", t(", не подошли: ", ", rejected: "), r.bad.len()) };
             let text = format!("{}{}{}{}{bad}", t("Добавлено: ", "Added: "), r.added, t(", уже были: ", ", already there: "), r.dup);
-            e.note = cell(text, if r.added > 0 { Tone::Good } else { Tone::Warn });
+            let domains = e.kind == EditKind::Domains;
+            e.note = cell(text.as_str(), if r.added > 0 { Tone::Good } else { Tone::Warn });
+            if domains && let Some(note) = self.excluded_note(&domains_in(&lines.join("\n"))) {
+                self.edit_note(format!("{text}. {note}"), Tone::Warn);
+            }
         }
     }
 
@@ -530,7 +617,7 @@ impl Control {
             return;
         }
         let wrong = || cell(t("Это не похоже на адрес сайта", "This doesn't look like a site address"), Tone::Danger);
-        let mut s = SiteCheck { host: String::new(), url: String::new(), busy: false, result: None, text: wrong(), recheck: None };
+        let mut s = SiteCheck { host: String::new(), url: String::new(), busy: false, result: None, text: wrong(), can_add: false, can_try_off: false, can_exclude: false, opens_off: false, recheck: None };
         if let Some((url, host)) = site_url(text) {
             s.url = url.split(['?', '#']).next().unwrap_or_default().into(); // в запросе могут быть личные данные
             s.host = host;
@@ -543,18 +630,37 @@ impl Control {
     fn probe_site(&mut self) {
         let Some(s) = &mut self.site_check else { return };
         (s.busy, s.result, s.recheck) = (true, None, None);
+        (s.can_add, s.can_try_off, s.can_exclude) = (false, false, false);
         s.text = cell(format!("{}{}…", t("Проверяю ", "Checking "), s.host), Tone::Muted);
         self.out.push(Effect::Probe(s.url.clone()));
     }
 
     pub fn probed(&mut self, ms: Option<u32>) {
         let vpn = self.vpn.is_some();
+        let Some(host) = self.site_check.as_ref().map(|s| s.host.clone()) else { return };
+        let (zapret, own) = self.exclusions();
+        let excluded = match ms {
+            Some(_) => None,
+            None if zapret.has(&host) => Some(IN_ZAPRET.get()),
+            None if own.has(&host) => Some(t("сайт есть в ваших «Исключениях», уберите его оттуда", "the site is in your Exclusions, remove it there")),
+            None => None,
+        };
+        let can_try = self.can_try_off();
         let Some(s) = &mut self.site_check else { return };
-        (s.busy, s.result) = (false, Some(ms));
+        (s.busy, s.result, s.can_add) = (false, Some(ms), ms.is_none() && excluded.is_none());
+        s.can_try_off = ms.is_none() && can_try;
+        if ms.is_none() && s.opens_off && excluded.is_some() {
+            // исключение только что добавили по нашему же совету
+            (s.can_try_off, s.text) = (false, cell(format!("{}{}", s.host, EXCLUDED_YET_BROKEN.get()), Tone::Danger));
+            return;
+        }
         s.text = match ms {
             Some(ms) => {
                 let via = if vpn { t(". Проверка шла через VPN, обход тут ни при чём", ". The check went through a VPN, not the bypass") } else { "" };
                 cell(format!("{}{}{ms}{}{via}", s.host, t(" открывается · ", " opens · "), t(" мс", " ms")), if vpn { Tone::Warn } else { Tone::Good })
+            }
+            None if let Some(why) = excluded => {
+                cell(format!("{}{}{why}.", s.host, t(" не открывается. «Мои домены» не помогут: ", " doesn't open. My domains won't help: ")), Tone::Danger)
             }
             None => cell(
                 format!("{}{}", s.host, t(
@@ -566,13 +672,97 @@ impl Control {
         };
     }
 
-    /// Проверенный сайт — в «Мои домены», через 10 секунд проверить ещё раз.
-    pub fn add_checked_site(&mut self, now: Dt) {
+    // ---------- тот же сайт без обхода ----------
+
+    /// Обход включён, и известно, что именно включать обратно; через VPN ответ ничего не скажет.
+    fn can_try_off(&self) -> bool {
+        self.running
+            && self.vpn.is_none()
+            && self.fresh().is_none_or(|s| s.net)
+            && self.active.as_ref().is_some_and(|a| self.strategies.contains(a))
+    }
+
+    /// Ненадолго выключить обход и проверить сайт без него. Ответ — `probed_off`.
+    pub fn try_without_bypass(&mut self) {
+        if self.busy() || !self.can_try_off() {
+            return;
+        }
+        let Some(name) = self.active.clone() else { return };
+        let Some(s) = self.site_check.as_mut().filter(|s| s.can_try_off && !s.busy) else { return };
+        (s.busy, s.result, s.recheck) = (true, None, None);
+        (s.can_add, s.can_try_off, s.can_exclude) = (false, false, false);
+        s.text = cell(format!("{}{}…", t("Обход выключен на несколько секунд, проверяю ", "The bypass is off for a few seconds, checking "), s.host), Tone::Muted);
+        let (url, service) = (s.url.clone(), self.service);
+        self.log(t("Проверка сайта без обхода: обход ненадолго выключается", "Checking a site without the bypass: it turns off briefly"));
+        // для программы это перезапуск: не включился обратно — дальше пробует сторож
+        self.begin(Op::Start { name: name.clone(), service, text: t("Проверка без обхода…", "Checking without the bypass…"), fail: OnFail::StillOff });
+        self.out.push(Effect::ProbeOff { url, strategy: name, service });
+    }
+
+    pub fn probed_off(&mut self, now: Dt, p: &OffProbe, result: Result<Option<u32>, String>, seen: &Seen) {
+        let error = result.as_ref().err().cloned();
+        if let Some(e) = error.as_ref().filter(|_| !seen.pids.is_empty()) {
+            // до выключения дело не дошло: прежний обход работает
+            self.op = None;
+            self.guard.expected = true;
+            self.log(format!("{}{e}", t("Проверка без обхода не вышла: ", "Checking without the bypass failed: ")));
+            self.refresh(seen);
+        } else {
+            self.finished(now, result, seen);
+        }
         let Some(host) = self.site_check.as_ref().map(|s| s.host.clone()) else { return };
-        if self.add_domains(&host)
+        let (zapret, own) = self.exclusions();
+        let covered = || [EditKind::Domains.file(), "list-general.txt", "list-google.txt"].iter().any(|f| Excluded::load(&self.z.lists.join(f)).has(&host));
+        let (mut add, mut exclude) = (false, false);
+        let (mut text, mut tone) = match (p.ms, p.again) {
+            _ if error.is_some() && self.running => {
+                let why = error.unwrap_or_default();
+                (format!("{}{why}", t("Проверить без обхода не вышло: ", "Could not check without the bypass: ")), Tone::Danger)
+            }
+            _ if error.is_some() => {
+                let opens = if p.ms.is_some() { t(" без обхода открывается", " opens without the bypass") } else { t(" не открывается и без обхода", " doesn't open without the bypass either") };
+                (format!("{host}{opens}{}", t(". Обход не включился обратно — включите его на главной.", ". The bypass did not turn back on — turn it on at Home.")), Tone::Danger)
+            }
+            (Some(_), Some(_)) => (
+                host.clone() + t(" открывается и с обходом, и без него. В прошлый раз был случайный сбой.", " opens both with and without the bypass. The last failure was a one-off."),
+                Tone::Good,
+            ),
+            (Some(_), None) if zapret.has(&host) || own.has(&host) => (host.clone() + EXCLUDED_YET_BROKEN.get(), Tone::Danger),
+            (Some(_), None) => {
+                exclude = true;
+                (host.clone() + t(" без обхода открывается, а с ним нет. Добавьте его в «Исключения».", " opens without the bypass but not with it. Add it to Exclusions."), Tone::Warn)
+            }
+            (None, _) => {
+                let what = if zapret.has(&host) {
+                    format!("{}{}.", t("«Мои домены» не помогут: ", "My domains won't help: "), IN_ZAPRET.get())
+                } else if own.has(&host) {
+                    t("Уберите его из «Исключений», чтобы обход попробовал его открыть.", "Remove it from Exclusions so the bypass can try to open it.").into()
+                } else if covered() {
+                    t("Обход его уже обрабатывает — попробуйте другую стратегию.", "The bypass already handles it — try another strategy.").into()
+                } else {
+                    add = true;
+                    t("Добавьте его в «Мои домены».", "Add it to My domains.").into()
+                };
+                (format!("{host}{}{what}", t(" не открывается и без обхода: он заблокирован или не работает сам. ", " doesn't open without the bypass either: it is blocked or down. ")), Tone::Danger)
+            }
+        };
+        if p.vpn.as_ref().is_some_and(|v| *v != self.prefs.get_or("TunAccepted", "")) {
+            text += t(" Работает VPN, поэтому вывод может быть неверным.", " A VPN is running, so this may be wrong.");
+            tone = Tone::Warn;
+        }
+        let Some(s) = &mut self.site_check else { return };
+        (s.busy, s.result, s.text) = (false, Some(p.again), cell(text, tone));
+        (s.can_add, s.can_exclude, s.opens_off) = (add, exclude, p.ms.is_some() && p.again.is_none());
+    }
+
+    /// Проверенный сайт — в «Мои домены» или в «Исключения», через 10 секунд проверить ещё раз.
+    pub fn add_checked_site(&mut self, now: Dt, kind: EditKind) {
+        let Some(host) = self.site_check.as_ref().map(|s| s.host.clone()) else { return };
+        if self.add_sites(kind, &host)
             && let Some(s) = &mut self.site_check
         {
             (s.result, s.recheck) = (None, Some(now.add_secs(10)));
+            (s.can_add, s.can_try_off, s.can_exclude) = (false, false, false);
             s.text = cell(t("Добавлено. Через 10 секунд проверю ещё раз…", "Added. Checking again in 10 seconds…"), Tone::Muted);
         }
     }
@@ -583,13 +773,17 @@ impl Control {
         }
     }
 
-    /// Добавляет сайты в «Мои домены» и перезапускает обход; false — добавлять нечего.
     pub fn add_domains(&mut self, text: &str) -> bool {
+        self.add_sites(EditKind::Domains, text)
+    }
+
+    /// Добавляет сайты в «Мои домены» или «Исключения» и перезапускает обход; false — добавлять нечего.
+    fn add_sites(&mut self, kind: EditKind, text: &str) -> bool {
         if self.busy() {
             self.say(t("Подождите: обход сейчас включается или выключается", "Please wait: the bypass is being switched"), true);
             return false;
         }
-        let path = self.list_path(EditKind::Domains);
+        let path = self.list_path(kind);
         let done = self.z.ensure_user_files().and_then(|()| UserList::load(&path)).and_then(|mut l| {
             let r = l.add_from(text, false);
             if r.added > 0 {
@@ -597,15 +791,22 @@ impl Control {
             }
             Ok((l.items[l.items.len() - r.added..].join(", "), r))
         });
+        let excluded = if kind == EditKind::Domains { self.excluded_note(&domains_in(text)) } else { None };
         match done {
             Err(e) => self.say(e.to_string(), true),
             Ok((names, r)) if r.added > 0 => {
-                self.log(format!("{}{names}", t("Добавлено в «Мои домены»: ", "Added to My domains: ")));
-                self.say(format!("{}{names}", t("Добавлено в «Мои домены»: ", "Added to My domains: ")), false);
+                let added = tf!("Добавлено в «{}»: {names}", "Added to {}: {names}", kind.title());
+                self.log(added.as_str());
+                let note = excluded.as_ref().map(|n| format!(". {n}")).unwrap_or_default();
+                self.say(added + &note, excluded.is_some());
                 self.restart();
                 return true;
             }
-            Ok((_, r)) if r.dup > 0 => self.say(t("Этот сайт уже есть в «Моих доменах»", "This site is already in My domains"), false),
+            Ok((_, r)) if r.dup > 0 => {
+                let note = excluded.as_ref().map(|n| format!(". {n}")).unwrap_or_default();
+                let there = if kind == EditKind::Domains { t("Этот сайт уже есть в «Моих доменах»", "This site is already in My domains") } else { t("Этот сайт уже есть в «Исключениях»", "This site is already in Exclusions") };
+                self.say(format!("{there}{note}"), excluded.is_some());
+            }
             Ok(_) => self.say(t("В буфере обмена нет адреса сайта", "No site address in the clipboard"), true),
         }
         false
