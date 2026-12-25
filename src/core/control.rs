@@ -226,6 +226,8 @@ pub struct Control {
     /// Меняется при каждом включении и выключении: проверка, начатая до него, уже ни о чём не говорит.
     epoch: u32,
     check_epoch: u32,
+    /// К какому `epoch` относится `last`: ответ, полученный до переключения обхода, ничего не говорит о нынешнем.
+    last_epoch: u32,
     check_at: Option<Dt>,
     last: Option<(Dt, Sites, [String; YOUTUBE + DISCORD])>,
     sig: SteadyValue,
@@ -283,7 +285,7 @@ impl Control {
             stats: StatsFile::new(dir.join("stats.tsv")),
             prefs, z, strategies, selected,
             op: None, running: false, service: false, active: None, guard: RestartGuard::default(),
-            checking: false, epoch: 0, check_epoch: 0, check_at: None, last: None, sig: SteadyValue::default(), vpn: None,
+            checking: false, epoch: 0, check_epoch: 0, last_epoch: 0, check_at: None, last: None, sig: SteadyValue::default(), vpn: None,
             just_started: false, notified: false, bad_streak: 0, tried: Vec::new(), gave_up: None, own_bad: BTreeMap::new(),
             pause: None, program_seen: false, by_program: false, weekly_at: None, banners: BTreeMap::new(), journal_len: 0, pages_rev: 0,
             setup: None, results: None, unseen_pick: false,
@@ -431,7 +433,11 @@ impl Control {
         if self.busy() {
             return;
         }
+        let was = self.running;
         self.refresh(seen);
+        if was != self.running {
+            self.check_at = None; // проверку назначали для прежнего состояния
+        }
         if (self.running || !self.service) && self.banners.get(&SYSTEM).is_some_and(|b| b.action == Some(BannerAction::StartService)) {
             self.banners.remove(&SYSTEM); // службу уже запустили или убрали
         }
@@ -445,6 +451,9 @@ impl Control {
         }
         self.weekly_ipset(now);
         self.look_for_updates(now);
+        if self.check_at.is_none() && self.last.is_some() && self.fresh().is_none() {
+            self.check_at = Some(now.add_secs(if self.running { 6 } else { 2 })); // обход переключился, а проверку никто не назначил
+        }
         let soon = self.check_at.is_some_and(|at| now >= at);
         let minute = self.check_at.is_none() && self.last.as_ref().is_none_or(|(at, ..)| !(0.0..=60.0).contains(&now.since(*at)));
         if soon || minute && !(self.prefs.flag("GameQuiet", true) && playing()) {
@@ -746,6 +755,7 @@ impl Control {
         }
         let (net, vpn) = (s.net, s.fake.is_some());
         self.last = Some((now, s, urls()));
+        self.last_epoch = self.epoch;
         self.own_alerts(net && !vpn);
         if vpn {
             self.sig.reset(); // через VPN — в журнал не пишем: это не про обход
@@ -949,8 +959,18 @@ impl Control {
 
     // ---------- что показать ----------
 
+    /// Последняя проверка, если с тех пор обход не переключали.
+    fn fresh(&self) -> Option<&Sites> {
+        self.last.as_ref().filter(|_| self.last_epoch == self.epoch).map(|(_, s, _)| s)
+    }
+
+    /// Обход переключили, проверка вот-вот начнётся.
+    pub fn check_soon(&self) -> bool {
+        self.check_at.is_some() && self.fresh().is_none()
+    }
+
     fn sites_ok(&self) -> bool {
-        self.last.as_ref().is_some_and(|(_, s, _)| !s.ms.is_empty() && s.ms.iter().all(Option::is_some))
+        self.fresh().is_some_and(|s| !s.ms.is_empty() && s.ms.iter().all(Option::is_some))
     }
 
     fn broken(&self) -> Vec<&'static str> {
@@ -962,7 +982,7 @@ impl Control {
     }
 
     fn site(&self, s: Service) -> Option<&[Option<u32>]> {
-        let (yt, dc) = self.last.as_ref()?.1.ms.split_at_checked(YOUTUBE)?;
+        let (yt, dc) = self.fresh()?.ms.split_at_checked(YOUTUBE)?;
         Some(if s == Service::YouTube { yt } else { dc })
     }
 
@@ -979,7 +999,7 @@ impl Control {
 
     /// Свои сервисы: имя, открывается ли, подпись.
     pub fn own_cards(&self) -> Vec<(String, Option<bool>, String)> {
-        let ms = self.last.as_ref().map(|(_, s, _)| s.own.as_slice()).unwrap_or_default();
+        let ms = self.fresh().map(|s| s.own.as_slice()).unwrap_or_default();
         let card = |(i, (name, _)): (usize, (String, String))| match ms.get(i) {
             None => (name, None, String::new()),
             Some(Some(ms)) => (name, Some(true), format!("{ms}{}", t(" мс", " ms"))),
@@ -1035,7 +1055,7 @@ impl Control {
         }
         let on = t("Обход включён", "Bypass is on");
         let tail = if self.service { t(" · служба", " · service") } else { "" };
-        let Some((_, sites, _)) = &self.last else {
+        let Some(sites) = self.fresh() else {
             return h(on, t("проверяю YouTube и Discord…", "checking YouTube and Discord…"), Tone::Accent);
         };
         if !sites.net {
@@ -1089,7 +1109,7 @@ impl Control {
     }
 
     fn trouble(&self) -> bool {
-        self.running && self.vpn.is_none() && !self.sites_ok() && self.last.as_ref().is_some_and(|(_, s, _)| s.net)
+        self.running && self.vpn.is_none() && self.fresh().is_some_and(|s| s.net) && !self.sites_ok()
     }
 
     /// Подсказка значка: состояние, стратегия и сайты.

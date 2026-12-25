@@ -91,7 +91,7 @@ pub fn sync_common(h: &Home, c: &Control) {
     h.set_title_tone(tone(head.tone));
     h.set_on(c.running());
     h.set_busy(c.busy());
-    h.set_checking(c.checking());
+    h.set_checking(c.checking() || c.check_soon());
     h.set_progress(c.pick_progress().unwrap_or(-1.0));
     h.set_strategy(c.selected.as_str().into());
     put(h.get_strategies(), |m| h.set_strategies(m), rows(c.menu_order().into_iter().map(|(name, fav)| Choice {

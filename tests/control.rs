@@ -151,6 +151,40 @@ fn check_started_before_switching_is_dropped() {
 }
 
 #[test]
+fn old_check_does_not_judge_new_bypass() {
+    let mut f = Fake::new("fresh", "Watchdog=0", Seen::default());
+    f.c.launched("4");
+    f.sites(NO_YT); // обход ещё выключен
+    f.c.toggle();
+    f.up(7);
+    let waiting = |f: &Fake, when: &str| {
+        let h = f.c.headline();
+        assert_eq!((h.title.as_str(), h.sub.as_str()), ("Обход включён", "проверяю YouTube и Discord…"), "{when}");
+        assert_eq!((f.c.tray_state(), f.c.tray_tip().contains("сбой"), f.c.check_soon()), (TrayState::On, false, true), "{when}");
+        assert!(f.c.site_card(Service::YouTube).is_none(), "{when}");
+    };
+    waiting(&f, "после включения");
+    f.pass(6);
+    f.sites(GOOD);
+    assert_eq!((f.c.headline().title.as_str(), f.c.check_soon()), ("Обход работает", false));
+
+    f.c.select("general (ALT2)"); // и хороший прежний ответ не про новую стратегию
+    f.up(8);
+    waiting(&f, "после смены стратегии");
+    assert_eq!(f.pass(6), [Effect::Check]);
+    f.sites(NO_YT);
+    assert_eq!((f.c.headline().title.as_str(), f.c.tray_state()), ("YouTube не открывается", TrayState::Bad));
+
+    // обход закрыли и запустили мимо программы: проверка назначается сама, а не через минуту
+    f.seen.pids.clear();
+    f.pass(2);
+    f.seen.pids = vec![9];
+    f.pass(2);
+    waiting(&f, "запущен не программой");
+    assert_eq!(f.pass(6), [Effect::Check]);
+}
+
+#[test]
 fn watchdog_restarts_three_times() {
     let mut f = Fake::new("watch", "", Seen::default());
     f.run(GOOD);

@@ -38,18 +38,20 @@ component SideStatus inherits Rectangle {
     in property <bool> small;
     callback clicked <=> touch.clicked;
     property <bool> picking: Home.progress >= 0;
-    height: small ? 44px : picking ? 92px : sub.text != "" ? 58px : 40px;
+    // длинное состояние («YouTube и Discord работают с перебоями») занимает две строки
+    property <length> more: small ? 0px : clamp(head.preferred-height, 20px, 40px) - 20px;
+    height: small ? 44px : more + (picking ? 92px : sub.text != "" ? 58px : 40px);
     border-radius: 12px;
     background: touch.has-hover ? Theme.hover : Theme.bg;
     touch := TouchArea { mouse-cursor: pointer; }
     Rectangle { x: small ? (parent.width - 10px) / 2 : 12px; y: small ? 17px : 15px; width: 10px; height: 10px; border-radius: 5px; background: Home.busy ? Theme.warn : Home.on ? Home.tone(Home.title-tone) : Theme.dim; }
-    if !small : Label { x: 30px; y: 10px; height: 20px; width: parent.width - 38px; text: Home.title; font-size: 13px; font-weight: 600; }
-    sub := Label { visible: !small; x: 30px; y: 30px; height: 18px; width: parent.width - 38px; text: picking ? Home.subtitle : Home.on && !Home.busy ? Home.strategy : ""; font-size: 12px; color: Theme.muted; }
+    head := Label { visible: !small; x: 30px; y: 10px; height: 20px + more; width: parent.width - 38px; text: Home.title; font-size: 13px; font-weight: 600; wrap: word-wrap; }
+    sub := Label { visible: !small; x: 30px; y: 30px + more; height: 18px; width: parent.width - 38px; text: picking ? Home.subtitle : Home.on && !Home.busy ? Home.strategy : ""; font-size: 12px; color: Theme.muted; }
     if picking && !small : Rectangle {
-        x: 12px; y: 54px; width: parent.width - 24px; height: 4px; border-radius: 2px; background: Theme.knob;
+        x: 12px; y: 54px + more; width: parent.width - 24px; height: 4px; border-radius: 2px; background: Theme.knob;
         Rectangle { x: 0; width: parent.width * clamp(Home.progress, 0.02, 1); border-radius: 2px; background: Theme.accent; }
     }
-    if picking && !small : Link { x: 12px; y: 64px; text: L.t("Остановить подбор", "Stop the test"); clicked => { Home.stop-pick(); } }
+    if picking && !small : Link { x: 12px; y: 64px + more; text: L.t("Остановить подбор", "Stop the test"); clicked => { Home.stop-pick(); } }
 }
 
 export component MainWindow inherits Window {

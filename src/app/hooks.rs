@@ -21,6 +21,7 @@ thread_local! {
     static MINIMIZED: Cell<bool> = const { Cell::new(false) };
     static UI: RefCell<Option<slint::Weak<MainWindow>>> = const { RefCell::new(None) };
     static PRESSED: Cell<bool> = const { Cell::new(false) };
+    static EXTRA: Cell<i32> = const { Cell::new(0) };
 }
 
 fn ui() -> Option<MainWindow> {
@@ -152,6 +153,21 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _: usi
                 }
             }
             done
+        }
+        // масштаб экрана сменился: библиотека окон прибавит к высоте верхнюю рамку, которой у нас нет
+        WM_DPICHANGED => {
+            let dpi = unsafe { GetDpiForWindow(h) };
+            EXTRA.set(title_height(dpi) - if unsafe { IsZoomed(h) } != 0 { border(dpi) } else { 0 });
+            let r = usual();
+            EXTRA.set(0);
+            r
+        }
+        WM_WINDOWPOSCHANGING if EXTRA.get() != 0 => {
+            let p = unsafe { &mut *(lp as *mut WINDOWPOS) };
+            if p.flags & SWP_NOSIZE == 0 {
+                p.cy -= EXTRA.take();
+            }
+            usual()
         }
         WM_NCHITTEST => match usual() {
             r if r == HTCLIENT as LRESULT => hit(h, lp) as LRESULT,
