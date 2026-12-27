@@ -1,6 +1,6 @@
 // Страница «Статистика»: полосы по времени, графики и таблицы.
 import { Theme, Label, Card, L } from "theme.slint";
-import { Link } from "widgets.slint";
+import { Link, Push, Sheet } from "widgets.slint";
 
 export struct Bar { x: float, w: float, kind: int, name: string }
 export struct Axis { x: float, text: string }
@@ -56,9 +56,13 @@ component PeriodButton inherits Rectangle {
     callback clicked <=> touch.clicked;
     width: 96px; height: 36px;
     border-radius: 8px;
+    property <bool> lit: touch.has-hover || keys.lit;
     background: active ? Theme.knob : touch.has-hover ? Theme.hover : Theme.hover.with-alpha(0);
-    animate background { duration: Theme.quick; }
-    touch := TouchArea { }
+    border-width: 1px; border-color: Theme.neon(Theme.accent, lit ? 0.6 : 0);
+    drop-shadow-blur: 16px; drop-shadow-color: Theme.neon(Theme.accent, lit ? 0.4 : 0);
+    animate background, border-color, drop-shadow-color { duration: Theme.quick; }
+    touch := TouchArea { mouse-cursor: pointer; }
+    keys := Push { round: 8px; go => { root.clicked(); } }
     Label { text: root.text; color: root.active ? Theme.text : Theme.muted; }
 }
 
@@ -99,7 +103,7 @@ component Curve inherits Path {
     fill: transparent;
 }
 
-export component StatsPage inherits Rectangle {
+export component StatsPage inherits Sheet {
     property <bool> narrow: box.width < 620px;
     Flickable {
         content-height: box.preferred-height;
@@ -194,25 +198,9 @@ export component StatsPage inherits Rectangle {
                 }
             }
             if Stats.has-data : Section {
-                title: L.t("Перебои по часам суток", "Problems by hour of day"); note: L.t("наведите на столбик", "hover a bar");
-                hours := Rectangle {
-                    height: 64px;
-                    for b[i] in Stats.hours : Rectangle {
-                        x: i * hours.width / 24 + 1.5px; y: 0; width: hours.width / 24 - 3px; height: 48px;
-                        border-radius: 3px; background: Theme.bg; clip: true;
-                        if b.tone > 0 : Rectangle {
-                            height: max(3px, b.part * parent.height); y: parent.height - self.height;
-                            border-radius: 3px; background: b.tone == 3 ? Stats.calm : Stats.tone(b.tone);
-                        }
-                    }
-                    for h in 8 : Small { x: h * hours.width / 8 + 1px; y: 50px; height: 14px; text: h * 3 < 10 ? "0" + h * 3 : h * 3; }
-                    Hover { chart: 3; }
-                }
-            }
-            if Stats.has-data : Section {
-                title: L.t("Когда обычно ломается: день недели × час", "When it usually breaks: weekday × hour"); note: L.t("наведите на клетку", "hover a cell");
+                title: L.t("Когда бывают перебои", "When problems happen"); note: L.t("день недели и час; наведите на клетку", "weekday and hour; hover a cell");
                 heat := Rectangle {
-                    height: 121px;
+                    height: 144px;
                     property <length> cell: (self.width - 28px) / 24;
                     for k[i] in Stats.heat : Rectangle {
                         x: 28px + mod(i, 24) * cell + 1px; y: floor(i / 24) * 15px + 1px;
@@ -220,7 +208,14 @@ export component StatsPage inherits Rectangle {
                         background: k < 0 ? Theme.bg : k == 0 ? Stats.calm : Theme.danger.mix(Theme.warn, k);
                     }
                     for d[i] in [L.t("Пн", "Mon"), L.t("Вт", "Tue"), L.t("Ср", "Wed"), L.t("Чт", "Thu"), L.t("Пт", "Fri"), L.t("Сб", "Sat"), L.t("Вс", "Sun")] : Small { x: 0; y: i * 15px; height: 15px; text: d; }
-                    for h in 8 : Small { x: 29px + h * 3 * cell; y: 107px; height: 14px; text: h * 3 < 10 ? "0" + h * 3 : h * 3; }
+                    // все дни вместе
+                    for b[i] in Stats.hours : Rectangle {
+                        x: 28px + i * cell + 1px; y: 112px; width: cell - 2px; height: 15px; border-radius: 2.5px;
+                        background: b.tone < 3 ? Theme.bg : b.tone == 3 ? Stats.calm : Stats.tone(b.tone);
+                    }
+                    Small { x: 0; y: 112px; height: 15px; text: L.t("Все", "All"); }
+                    Hover { x: 28px; y: 110px; width: parent.width - 28px; height: 18px; chart: 3; }
+                    for h in 8 : Small { x: 29px + h * 3 * cell; y: 130px; height: 14px; text: h * 3 < 10 ? "0" + h * 3 : h * 3; }
                     Hover { x: 28px; y: 0; width: parent.width - 28px; height: 105px; chart: 4; }
                 }
             }

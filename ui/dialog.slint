@@ -56,6 +56,7 @@ component Message inherits Modal {
             spacing: 8px; alignment: end;
             for b[i] in root.buttons : Pill {
                 text: b; quiet: i < root.buttons.length - 1;
+                glow: root.danger && i == root.buttons.length - 1 ? Theme.danger : Theme.accent;
                 background: root.danger && i == root.buttons.length - 1 ? (self.hot ? Theme.danger.darker(0.12) : Theme.danger) : self.quiet ? (self.hot ? Theme.knob.mix(Theme.text, 0.88) : Theme.knob) : self.hot ? Theme.accent.mix(Theme.text, 0.82) : Theme.accent;
                 clicked => { root.press(i); }
             }

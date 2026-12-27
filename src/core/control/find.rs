@@ -7,10 +7,12 @@ use crate::lang::t;
 pub enum Go {
     /// Номер страницы.
     Page(usize),
-    /// Вкладка настроек.
-    Setting(usize),
+    /// Вкладка настроек; true — строка спрятана под «Дополнительно».
+    Setting(usize, bool),
     List(EditKind),
     Strategy(String),
+    /// Помощник «Игра сломалась».
+    GameHelp,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -60,12 +62,15 @@ impl Control {
         for (i, (name, more)) in PAGES.iter().enumerate() {
             look(name.get(), more, t("Страница", "Page").into(), Go::Page(i));
         }
+        let help = t("Помощник: что ей мешает", "Helper: what gets in its way");
+        look(t("Игра сломалась из-за обхода?", "Did the bypass break a game?"), "лагает не запускается античит game lag anticheat", help.into(), Go::GameHelp);
         for tile in self.tiles() {
             look(tile.name(), "", PAGES[0].0.get().into(), Go::Page(0));
         }
         for (tab, name) in TABS.iter().enumerate() {
-            for r in self.settings(tab) {
-                look(r.name, &r.hint, format!("{} · {}", PAGES[6].0.get(), name.get()), Go::Setting(tab));
+            let seen = self.rows(tab, false).len();
+            for (i, r) in self.rows(tab, true).into_iter().enumerate() {
+                look(r.name, &r.hint, format!("{} · {}", PAGES[6].0.get(), name.get()), Go::Setting(tab, i >= seen));
             }
         }
         for (name, kind) in LISTS {

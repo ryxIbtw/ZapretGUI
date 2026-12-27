@@ -1,5 +1,5 @@
 import { Theme, Label, Icon, L } from "theme.slint";
-import { Pill, Modal } from "widgets.slint";
+import { Pill, Modal, Sheet } from "widgets.slint";
 import { Home } from "home.slint";
 
 export struct DiagRow { title: string, detail: string, tone: int, button: string }
@@ -67,7 +67,7 @@ component HostsAndDiscord inherits HorizontalLayout {
     Pill { text: L.t("Очистить кэш Discord", "Clear Discord cache"); quiet: true; enabled: !Diag.running; clicked => { root.discord(); } }
 }
 
-export component DiagPage inherits Rectangle {
+export component DiagPage inherits Sheet {
     property <bool> ask-discord;
     VerticalLayout {
         padding: 28px; padding-bottom: 0; spacing: 10px;

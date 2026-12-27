@@ -329,3 +329,16 @@ fn week_is_compared_with_the_previous_one() {
     assert_eq!(tone, 3);
     assert!(week(v, &before[..120]).is_none(), "двух дней мало для сравнения");
 }
+
+/// Запущенные программы с окном: только имена файлов, без повторов и без частей Windows.
+#[test]
+fn running_programs() {
+    let all = zcore::sys::window_programs();
+    assert!(all.iter().all(|(n, title)| n.contains('.') && !n.contains('\\') && !title.is_empty()), "{all:?}");
+    let names: Vec<String> = all.iter().map(|(n, _)| n.to_lowercase()).collect();
+    let mut once = names.clone();
+    once.sort();
+    once.dedup();
+    assert_eq!(names, once);
+    assert!(!names.iter().any(|n| n == "explorer.exe" || n == "zapretgui.exe"));
+}

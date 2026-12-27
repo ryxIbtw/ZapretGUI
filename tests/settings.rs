@@ -151,7 +151,7 @@ fn check_a_site_and_add_it() {
     assert!(f.c.site_check().unwrap().text.text.contains("не похоже") && f.c.effects().is_empty());
     f.c.check_site("blocked.com/path?token=1");
     assert_eq!(f.c.effects(), [Effect::Probe("https://blocked.com/path".into())]);
-    f.c.probed(None, None);
+    f.c.probed(None, None, None, false);
     assert_eq!(f.c.site_check().unwrap().result, Some(None));
     f.c.add_checked_site(f.now, EditKind::Domains);
     assert_eq!(f.starts(), ["general"]);
@@ -162,7 +162,7 @@ fn check_a_site_and_add_it() {
     assert_eq!(probes(f.c.effects()), 0);
     f.c.tick(f.now.add_secs(11), &f.seen, || false);
     assert_eq!(probes(f.c.effects()), 1);
-    f.c.probed(Some(90), None);
+    f.c.probed(Some(90), None, None, false);
     assert!(f.c.site_check().unwrap().text.text.contains("открывается · 90 мс"));
 }
 
@@ -174,13 +174,16 @@ fn site_advice_fits_the_stop() {
     fs::write(f.dir.join(r"lists\list-general.txt"), "known.com\r\n").unwrap();
     let ask = |f: &mut Fake, site: &str, stop| {
         f.c.check_site(site);
-        f.c.probed(None, Some(stop));
+        f.c.probed(None, Some(stop), None, false);
         let s = f.c.site_check().unwrap();
         (s.text.text.clone(), s.can_add, s.can_try_off)
     };
     for (stop, part, add, off) in [
         (Stop::Name, "опечатки", false, false),
+        (Stop::Dns, "DNS не ответил вовремя", false, false),
         (Stop::Local, "hosts", false, false),
+        (Stop::Cert, "неверный сертификат", false, true),
+        (Stop::Secure, "защищённое соединение", false, true),
         (Stop::Address, "сервер сайта не отвечает", false, true),
         (Stop::Answer, "Добавьте сайт в «Мои домены»", true, true),
     ] {
@@ -190,12 +193,32 @@ fn site_advice_fits_the_stop() {
     }
     let (text, add, _) = ask(&mut f, "www.known.com", Stop::Answer);
     assert!(text.contains("уже обрабатывает") && !add, "{text}");
-    // и без обхода сервер молчит — «Мои домены» не советовать
-    ask(&mut f, "shop.com", Stop::Address);
-    f.c.try_without_bypass();
-    f.c.probed_off(f.now, &OffProbe::default(), Ok(Some(7)), &f.seen);
-    let s = f.c.site_check().unwrap();
-    assert!(s.text.text.contains("сервер сайта не отвечает") && !s.can_add, "{}", s.text.text);
+    // и без обхода то же самое, а дело не в блокировке — «Мои домены» не советовать
+    for (stop, part) in [(Stop::Address, "сервер сайта не отвечает"), (Stop::Cert, "неверный сертификат"), (Stop::Secure, "защищённое соединение")] {
+        ask(&mut f, "shop.com", stop);
+        f.c.try_without_bypass();
+        f.c.probed_off(f.now, &OffProbe::default(), Ok(Some(7)), &f.seen);
+        let s = f.c.site_check().unwrap();
+        assert!(s.text.text.contains(part) && !s.can_add, "{}", s.text.text);
+    }
+
+    // обычный VPN: «похоже на блокировку» не говорить, а опечатку он не скрывает
+    let mut vpn = |ms, stop| {
+        f.c.check_site("shop.com");
+        f.c.probed(ms, stop, Some("WireGuard Tunnel"), false);
+        f.c.site_check().unwrap().text.text.clone()
+    };
+    let text = vpn(None, Some(Stop::Answer));
+    assert!(text.contains("работает VPN") && !text.contains("блокировку") && !text.contains("Мои домены"), "{text}");
+    assert!(vpn(Some(90), None).contains("Работает VPN") && vpn(None, Some(Stop::Name)).contains("опечатки"));
+    f.c.check_site("shop.com");
+    f.c.probed(None, Some(Stop::Answer), Some("WireGuard Tunnel"), true);
+    let text = f.c.site_check().unwrap().text.text.clone();
+    assert!(text.contains("блокировку") && text.ends_with("Проверено мимо VPN."), "{text}");
+    f.c.prefs.set("TunAccepted", "WireGuard Tunnel").unwrap(); // программа в исключениях этого VPN
+    f.c.check_site("shop.com");
+    f.c.probed(None, Some(Stop::Answer), Some("WireGuard Tunnel"), false);
+    assert!(f.c.site_check().unwrap().text.text.contains("блокировку"));
 
     // нет интернета или работает VPN — этап ничего не значит
     let sites = |net, fake: Option<&str>| Sites { ms: vec![None; 6], net, fake: fake.map(Into::into), ..Default::default() };
@@ -248,7 +271,7 @@ fn site_without_bypass() {
     // спросить про сайт и дождаться ответа; stop — чем закончилась проверка без обхода
     let ask = |f: &mut Fake, site: &str, p: OffProbe| {
         f.c.check_site(site);
-        f.c.probed(None, None);
+        f.c.probed(None, None, None, false);
         assert!(f.c.site_check().unwrap().can_try_off, "{site}");
         f.c.effects();
         f.c.try_without_bypass();
@@ -287,14 +310,14 @@ fn site_without_bypass() {
     f.up();
     f.c.tick(f.now.add_secs(11), &f.seen, || false);
     assert!(f.c.effects().contains(&Effect::Probe("https://shop.com".into())));
-    f.c.probed(None, None);
+    f.c.probed(None, None, None, false);
     let s = f.c.site_check().unwrap();
     assert!(s.text.text.contains("уже стоит в исключениях") && !s.can_try_off, "не советовать убрать то, что сами добавили: {}", s.text.text);
 
     // обход не включился обратно: сказано прямо, дальше его поднимает сторож
     let mut f = start("off-fail", "");
     f.c.check_site("shop.com");
-    f.c.probed(None, None);
+    f.c.probed(None, None, None, false);
     f.c.try_without_bypass();
     f.seen.pids.clear();
     f.c.probed_off(f.now, &off(Some(50), None), Err("ошибка".into()), &f.seen);
@@ -306,7 +329,7 @@ fn site_without_bypass() {
     // до выключения дело не дошло: обход работает, как работал
     let mut f = start("off-early", "");
     f.c.check_site("shop.com");
-    f.c.probed(None, None);
+    f.c.probed(None, None, None, false);
     f.c.try_without_bypass();
     f.c.probed_off(f.now, &off(None, None), Err("нет файла".into()), &f.seen);
     assert!(f.c.running() && !f.c.busy());
@@ -316,7 +339,7 @@ fn site_without_bypass() {
     for (name, ini, on) in [("off-off", "", false), ("off-unknown", "RunPid=1", true)] {
         let mut f = Fake::new(name, ini, on);
         f.c.check_site("shop.com");
-        f.c.probed(None, None);
+        f.c.probed(None, None, None, false);
         assert!(!f.c.site_check().unwrap().can_try_off, "{name}");
     }
 }
@@ -339,13 +362,13 @@ fn excluded_sites_are_explained() {
     ] {
         f.c.check_site(site);
         assert!(!f.c.site_check().unwrap().can_add, "{site}: ещё проверяется");
-        f.c.probed(None, None);
+        f.c.probed(None, None, None, false);
         let s = f.c.site_check().unwrap();
         assert!(s.text.text.contains(why), "{site}: {}", s.text.text);
         assert_eq!(s.can_add, add, "{site}");
     }
     f.c.check_site("twitch.tv");
-    f.c.probed(Some(50), None);
+    f.c.probed(Some(50), None, None, false);
     assert!(!f.c.site_check().unwrap().text.text.contains("исключениях"), "сайт открылся — объяснять нечего");
     f.c.effects();
 
@@ -424,6 +447,12 @@ fn services_programs_and_profiles() {
 fn settings_rows_and_prompts() {
     let mut f = Fake::new("rows", "Tiles=auto,guistart", false);
     let ids = |c: &Control, tab| c.settings(tab).into_iter().map(|r| r.id).collect::<Vec<_>>();
+    // день и время — только при включённом расписании, редкие настройки — под «Дополнительно»
+    let hidden = [Setting::ScheduleDay, Setting::PastVpn, Setting::GameQuiet, Setting::GamePorts];
+    assert!(!hidden.iter().any(|h| ids(&f.c, 1).contains(h)));
+    f.c.press_setting(Setting::More);
+    assert!(!ids(&f.c, 1).contains(&hidden[0]) && hidden[1..].iter().all(|h| ids(&f.c, 1).contains(h)));
+    f.c.press_setting(Setting::More);
     // плитки с главной в настройках не повторяются
     assert!(!ids(&f.c, 0).contains(&Setting::Tile(Tile::GuiStart)) && ids(&f.c, 1).contains(&Setting::Tile(Tile::Watchdog)));
     f.c.choose_setting(Setting::Tiles, 1);
@@ -439,8 +468,8 @@ fn settings_rows_and_prompts() {
     assert!(!f.c.prompt().unwrap().error.is_empty());
     f.c.accept_prompt(&["#a1b2c3".into()]);
     assert_eq!((f.c.prefs.get_or("Accent", ""), f.c.prefs.get_or("AccentCustom", "")), ("custom".into(), "A1B2C3".into()));
-    f.c.choose_setting(Setting::Scale, 4);
-    assert_eq!(f.c.scale(), 125);
+    f.c.choose_setting(Setting::Scale, 5);
+    assert_eq!(f.c.scale(), 150);
 
     f.c.press_setting(Setting::GamePorts);
     f.c.accept_prompt(&["abc".into(), "80".into()]);
@@ -538,9 +567,13 @@ fn scheduled_pick_takes_only_better() {
 #[test]
 fn scheduled_pick_is_skipped() {
     let mut f = Fake::new("s-skip", "", true);
-    f.c.scheduled_checked(f.now, &PickCheck { curl: true, fake: Some("a → 198.18.0.1".into()), tun: None });
-    f.c.scheduled_checked(f.now, &PickCheck { curl: true, fake: None, tun: Some("Clash".into()) });
+    f.c.scheduled_checked(f.now, &PickCheck { curl: true, fake: Some("a → 198.18.0.1".into()), ..Default::default() });
+    f.c.scheduled_checked(f.now, &PickCheck { curl: true, tun: Some("Clash".into()), ..Default::default() });
     assert!(f.c.effects().is_empty() && f.journal().contains("работает VPN (Clash)"));
+    // мимо VPN подбор честный
+    f.c.scheduled_checked(f.now, &PickCheck { curl: true, tun: Some("Clash".into()), past: true, ..Default::default() });
+    assert!(matches!(&f.c.effects()[..], [Effect::Pick { past: true, flowseal: false, .. }]));
+    let mut f = Fake::new("s-skip2", "", true);
     f.c.toggle();
     f.c.effects();
     f.c.scheduled_pick();
@@ -746,9 +779,9 @@ fn statistics_are_kept_and_cleared_as_asked() {
 
 #[test]
 fn wheel_and_theme_button_change_the_look() {
-    let mut f = Fake::new("zoom", "Scale=110", false);
+    let mut f = Fake::new("zoom", "Scale=125", false);
     f.c.zoom(true);
-    assert_eq!(f.c.scale(), 125);
+    assert_eq!(f.c.scale(), 150);
     f.c.effects();
     f.c.zoom(true);
     assert!(f.c.effects().is_empty(), "больше некуда");
@@ -790,8 +823,10 @@ fn search_finds_pages_settings_and_strategies() {
     assert_eq!((first(""), first("   "), first("ъъъ")), (None, None, None));
     assert_eq!(first("стат"), Some(Go::Page(3)));
     assert_eq!(first("ЖУРНАЛ"), Some(Go::Page(5)));
-    assert_eq!(first("тема"), Some(Go::Setting(2)));
-    assert_eq!(first("горячая"), Some(Go::Setting(0)));
+    assert_eq!(first("тема"), Some(Go::Setting(2, false)));
+    assert_eq!(first("горячая"), Some(Go::Setting(0, false)));
+    // спрятанное под «Дополнительно» тоже находится
+    assert_eq!((first("порты"), first("переносной")), (Some(Go::Setting(1, true)), Some(Go::Setting(3, true))));
     assert_eq!(first("мои домены"), Some(Go::List(EditKind::Domains)));
     assert_eq!(first("пинг"), Some(Go::Page(3)));
     let name = f.c.strategies[0].clone();

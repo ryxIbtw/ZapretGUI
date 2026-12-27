@@ -1,5 +1,5 @@
 import { Theme, Label, Card, Icon, L } from "theme.slint";
-import { Press, IconButton, Pill, Modal, Switch, Menu, Choice } from "widgets.slint";
+import { Press, IconButton, Pill, Modal, Switch, Menu, Choice, Push, Sheet } from "widgets.slint";
 import { Bar, Stats } from "stats.slint";
 
 export struct Site { name: string, text: string, tone: int }
@@ -70,21 +70,24 @@ export global Home {
 export component Power inherits Rectangle {
     callback clicked <=> touch.clicked;
     in property <length> size: 78px;
-    in property <bool> keys;
     width: size; height: size; border-radius: size / 2;
     background: Home.on ? Theme.accent : Theme.knob;
     border-width: touch.has-hover && !Home.busy ? 3px : 0px;
-    border-color: Home.on ? Theme.accent-deep : Theme.dim;
-    touch := TouchArea { enabled: !Home.busy; mouse-cursor: Home.busy ? default : pointer; }
-    // с клавиатуры: Tab, потом Enter или пробел
-    if root.keys : keyboard := FocusScope {
-        focus-on-click: false;
-        key-pressed(e) => {
-            if !Home.busy && (e.text == Key.Return || e.text == Key.Space) { root.clicked(); return accept; }
-            reject
-        }
-        if keyboard.has-focus : Rectangle { x: -5px; y: -5px; width: parent.width + 10px; height: parent.height + 10px; border-radius: self.width / 2; border-width: 2px; border-color: Theme.accent; }
+    border-color: Home.on ? Theme.accent-deep : Theme.accent;
+    // включён — светится; под мышью ярче
+    drop-shadow-blur: size * 0.42;
+    drop-shadow-color: Theme.neon(Theme.accent, touch.has-hover && !Home.busy ? 0.75 : Home.on ? 0.45 : 0);
+    animate background, drop-shadow-color { duration: Theme.still ? 0ms : 260ms; easing: ease-out; }
+    // включили — от кнопки расходится волна, выключили — сходится обратно
+    property <float> wave: Home.on ? 1 : 0;
+    animate wave { duration: Theme.still ? 0ms : 700ms; easing: ease-out; }
+    Rectangle {
+        width: root.size * (1 + 0.5 * root.wave); height: self.width; border-radius: self.width / 2;
+        border-width: root.wave > 0 && root.wave < 1 ? 3px : 0px;
+        border-color: Theme.accent.with-alpha(clamp(4 * root.wave * (1 - root.wave), 0, 1) * 0.6);
     }
+    touch := TouchArea { enabled: !Home.busy; mouse-cursor: Home.busy ? default : pointer; }
+    Push { round: root.size / 2; gap: 5px; go => { if !Home.busy { root.clicked(); } } }
     if !Home.busy : Icon {
         width: root.size * 0.436; height: root.size * 0.436;
         commands: "M12 3v8 M6.3 6.8a8 8 0 1 0 11.4 0";
@@ -106,7 +109,13 @@ export component Power inherits Rectangle {
 export component SiteCard inherits Press {
     in property <Site> site;
     height: 66px;
-    Rectangle { x: 16px; width: 9px; height: 9px; border-radius: 4.5px; background: Home.checking && site.text == "" ? Theme.dim : Home.tone(site.tone); }
+    dot := Rectangle {
+        x: 16px; width: 9px; height: 9px; border-radius: 4.5px;
+        background: Home.checking && site.text == "" ? Theme.dim : Home.tone(site.tone);
+        drop-shadow-blur: 10px; drop-shadow-color: site.tone >= 2 ? Theme.neon(self.background, 0.8) : transparent;
+        // пока идёт проверка, точка мигает
+        opacity: Home.checking && !Theme.still ? 0.35 + 0.65 * abs(cos(animation-tick() / 900ms * 180deg)) : 1;
+    }
     VerticalLayout {
         x: 38px; width: parent.width - 48px; padding-top: 11px; padding-bottom: 11px;
         Label { text: site.name; font-weight: 600; }
@@ -133,6 +142,10 @@ component TileCard inherits Press {
 
 // Длинный текст переносится, и строка становится выше.
 component BannerLine inherits Rectangle {
+    property <float> shown: 0;
+    animate shown { duration: Theme.calm; easing: ease-out; }
+    init => { root.shown = 1; }
+    opacity: shown;
     height: max(50px, line.preferred-height); border-radius: 12px;
     background: Home.tone(Home.banner-tone).mix(Theme.bg, 0.12);
     border-width: 1px; border-color: Home.tone(Home.banner-tone).mix(Theme.bg, 0.35);
@@ -187,11 +200,11 @@ component ActionCard inherits Press {
 }
 
 // Простой режим: большая кнопка и состояние.
-export component SimplePage inherits Rectangle {
+export component SimplePage inherits Sheet {
     if Home.banner != "" : BannerLine { x: 16px; y: 8px; width: parent.width - 32px; }
     VerticalLayout {
         alignment: center; spacing: 10px; padding-bottom: 40px;
-        HorizontalLayout { alignment: center; Power { size: 140px; keys: true; clicked => { Home.power(); } } }
+        HorizontalLayout { alignment: center; Power { size: 140px; clicked => { Home.power(); } } }
         Rectangle { height: 8px; }
         Label { text: Home.title; font-size: 24px; font-weight: 600; color: Home.tone(Home.title-tone); horizontal-alignment: center; height: 28px; }
         HorizontalLayout { alignment: center; Label { width: 320px; text: Home.subtitle; color: Theme.muted; wrap: word-wrap; horizontal-alignment: center; } }
@@ -209,10 +222,10 @@ component HomeMain inherits VerticalLayout {
     spacing: 12px; alignment: start;
     Card {
         height: 122px;
-        Power { x: 22px; keys: true; clicked => { Home.power(); } }
+        Power { x: 22px; clicked => { Home.power(); } }
         VerticalLayout {
             x: 122px; width: parent.width - 264px; alignment: center; spacing: 4px;
-            Label { text: Home.title; font-size: 24px; font-weight: 600; color: Home.tone(Home.title-tone); }
+            Label { text: Home.title; font-size: 24px; font-weight: 600; color: Home.tone(Home.title-tone); animate color { duration: Theme.calm; } }
             Label { text: Home.subtitle; color: Theme.muted; wrap: word-wrap; }
         }
         if Home.progress < 0 : Pill { x: parent.width - self.width - 18px; text: L.t("Подобрать", "Find"); quiet: true; enabled: !Home.busy; clicked => { Home.pick(); } }
@@ -298,7 +311,7 @@ component HomeSide inherits VerticalLayout {
     }
 }
 
-export component HomePage inherits Rectangle {
+export component HomePage inherits Sheet {
     callback open-page(int);
     // большое окно: две колонки
     property <bool> wide: root.width >= 1240px;
@@ -335,23 +348,20 @@ component ErrorEnd inherits HorizontalLayout {
 }
 
 // Длинное объяснение ошибки поверх окна.
-export component ErrorBox inherits Rectangle {
-    background: #000000a0;
-    TouchArea { }
-    Rectangle {
-        width: min(540px, parent.width - 60px); height: min(col.preferred-height, parent.height - 60px);
-        background: Theme.surface; border-radius: 12px; border-width: 1px; border-color: Theme.line;
-        col := VerticalLayout {
-            padding: 22px; spacing: 14px;
-            Label { text: Home.error-title + L.t(": не получилось", ": failed"); font-size: 18px; font-weight: 600; height: 26px; }
-            Label { text: Home.error-text; wrap: word-wrap; vertical-alignment: top; }
-            // в узком окне кнопки в два ряда
-            if Home.error-bypass && root.width < 600px : HorizontalLayout { alignment: end; ErrorHelp { } }
-            HorizontalLayout {
-                alignment: end; spacing: 8px;
-                if Home.error-bypass && root.width >= 600px : ErrorHelp { }
-                ErrorEnd { }
-            }
+export component ErrorBox inherits Modal {
+    wide: 540px; tall: col.preferred-height;
+    cancel => { Home.error-text = ""; }
+    accept-it => { Home.error-text = ""; }
+    col := VerticalLayout {
+        padding: 22px; spacing: 14px;
+        Label { text: Home.error-title + L.t(": не получилось", ": failed"); font-size: 18px; font-weight: 600; height: 26px; }
+        Label { text: Home.error-text; wrap: word-wrap; vertical-alignment: top; }
+        // в узком окне кнопки в два ряда
+        if Home.error-bypass && root.width < 600px : HorizontalLayout { alignment: end; ErrorHelp { } }
+        HorizontalLayout {
+            alignment: end; spacing: 8px;
+            if Home.error-bypass && root.width >= 600px : ErrorHelp { }
+            ErrorEnd { }
         }
     }
 }

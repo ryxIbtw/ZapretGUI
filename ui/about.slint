@@ -1,9 +1,9 @@
 // Страница «О программе»: версия, ссылки, частые вопросы и письмо о проблеме.
 import { Theme, Label, Card, L } from "theme.slint";
-import { Press, Pill, Link, Modal, TextArea } from "widgets.slint";
+import { Press, Pill, Link, Modal, TextArea, Push, Sheet } from "widgets.slint";
 import { AboutSlint } from "std-widgets.slint";
 
-export struct Faq { q: string, a: string }
+export struct Faq { q: string, a: string, button: string }
 
 export global About {
     in property <string> version;
@@ -17,6 +17,8 @@ export global About {
     callback copy-sha();
     callback report();
     callback send(string);
+    // помощник «Игра сломалась»
+    callback help();
 }
 
 component Question inherits Press {
@@ -28,6 +30,7 @@ component Question inherits Press {
         padding: 12px; padding-left: 16px; padding-right: 16px; spacing: 6px;
         Label { text: item.q; wrap: word-wrap; }
         if shown : Label { text: item.a; font-size: 13px; color: Theme.muted; wrap: word-wrap; }
+        if shown && item.button != "" : HorizontalLayout { alignment: start; Pill { text: item.button; clicked => { About.help(); } } }
     }
 }
 
@@ -76,10 +79,10 @@ component AboutFile inherits VerticalLayout {
             Label { text: L.t("Проверить сборку: gh attestation verify ZapretGUI.exe -R ryxIbtw/ZapretGUI", "Verify the build: gh attestation verify ZapretGUI.exe -R ryxIbtw/ZapretGUI"); font-size: 13px; color: Theme.muted; }
         }
     }
-    HorizontalLayout { alignment: start; Rectangle { width: 170px; height: 84px; AboutSlint { } TouchArea { mouse-cursor: pointer; clicked => { About.open(6); } } } }
+    HorizontalLayout { alignment: start; Rectangle { width: 170px; height: 84px; AboutSlint { } TouchArea { mouse-cursor: pointer; clicked => { About.open(6); } } Push { go => { About.open(6); } } } }
 }
 
-export component AboutPage inherits Rectangle {
+export component AboutPage inherits Sheet {
     Flickable {
         x: 0; y: 0; width: root.width; height: root.height;
         content-height: box.preferred-height;

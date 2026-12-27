@@ -188,9 +188,50 @@ fn missing_files_only() {
     let (t, _) = old_zapret("missing");
     fs::remove_file(t.0.join("bin/winws.exe")).unwrap();
     t.put("general.bat", "");
-    copy_missing(&package(&t, "winws.exe", "1.9.1"), &t.0).unwrap();
+    let files = copy_missing(&package(&t, "winws.exe", "1.9.1"), &t.0).unwrap();
+    assert!(files.contains(&r"bin\winws.exe".to_string()) && !files.contains(&"чужой.bat".to_string()));
     assert_eq!((t.text("bin/winws.exe"), t.text("lists/list-general.txt"), t.text("lists/list-general-user.txt")), ("new".into(), "old.com".into(), "my.com".into()));
     assert!(t.text("general.bat").contains("new"));
+    assert!(!t.0.join("utils/check_updates.enabled").exists(), "выключенная проверка обновлений сама не включается");
+    // а при первой установке настройки берутся из релиза
+    let new = Tmp::new("missing-new");
+    copy_missing(&package(&t, "winws.exe", "1.9.1"), &new.0).unwrap();
+    assert!(new.0.join("utils/check_updates.enabled").exists());
+}
+
+/// В папку zapret 1.x файлы от zapret 2 не попадают, даже если winws.exe удалил антивирус.
+#[test]
+fn missing_files_of_the_same_zapret() {
+    let (t, z) = old_zapret("gen");
+    fs::remove_file(t.0.join("bin/winws.exe")).unwrap();
+    assert_eq!((z.generation(), same_version(&z)), (Some(1), Some("1.9.0".into())));
+    let before = t.all();
+    let e = copy_missing(&package(&t, "winws2.exe", "2.0.0"), &t.0).unwrap_err();
+    assert!(e.contains("Обновить zapret"), "{e}");
+    assert_eq!(t.all(), before);
+
+    let version = |service: &str, exe: &str| {
+        let t = Tmp::new("ver");
+        t.put("service.bat", service).put(&format!("bin/{exe}"), "x");
+        same_version(&Zapret::new(&t.0))
+    };
+    assert_eq!(version(&service("2.0.0"), "winws2.exe"), Some("2.0.0".into()));
+    assert_eq!(version(&service("1.9.0b"), "winws.exe"), Some("1.9.0b".into()));
+    // у пробных сборок zapret 2 номер от 1.x: такой релиз не подойдёт
+    assert_eq!(version(&service("1.10.4"), "winws2.exe"), None);
+    assert_eq!(version("@echo off", "winws.exe"), None);
+    assert_eq!(version(&service("1/../x"), "winws.exe"), None);
+    let empty = Tmp::new("ver0");
+    assert_eq!(Zapret::new(&empty.0).generation(), None);
+}
+
+/// ZapretGUI 4.3.0 могла положить winws2.exe в папку 1.x: обновление всё равно убирает старые свои стратегии.
+#[test]
+fn update_heals_a_mixed_folder() {
+    let (t, z) = old_zapret("mixed");
+    t.put("bin/winws2.exe", "x").put("general (моя 2).bat", &(":: ZapretGUI-custom\r\n".to_string() + &bat("winws2.exe", "own")));
+    assert_eq!(apply(&z, &package(&t, "winws2.exe", "2.0.0")).unwrap(), ["general (моя)"]);
+    assert!(t.0.join("general (моя 2).bat").exists());
 }
 
 #[test]
@@ -420,7 +461,7 @@ fn zapret_update_flow() {
     apply(&f.c.z, &package(&f.t, "winws.exe", "1.9.1")).unwrap();
     f.seen.pids = vec![9];
     let done = Updated { started: Some(("general".into(), Some(9))), moved: vec!["своя".into()], error: None };
-    f.c.job_done(Dt::now(), JobDone { zapret: done, no_sum: false }, &f.seen);
+    f.c.job_done(Dt::now(), JobDone { zapret: done, ..Default::default() }, &f.seen);
     assert!(!f.c.busy() && f.c.running());
     assert_eq!(f.c.prefs.get_or("RunPid", ""), "9");
     assert!(f.c.dialog().unwrap().text.contains("своя"));
@@ -432,6 +473,38 @@ fn zapret_update_flow() {
     assert_eq!(f.c.strategies.iter().zip(&s.on).filter(|(_, on)| **on).map(|(n, _)| n.as_str()).collect::<Vec<_>>(), ["general (NEW)"]);
 }
 
+/// Выбранной стратегии не стало: программа называет её один раз и напоминает, пока строку не закроют.
+#[test]
+fn lost_strategy() {
+    let mut f = control("lost", "", false);
+    let old = "general (OLD)".to_string();
+    f.c.select(&old);
+    f.c.strategy_news();
+    f.c.release_found(Target::Zapret, false, Ok(rel("1.9.1", true)));
+    f.yes();
+    f.c.effects();
+    apply(&f.c.z, &package(&f.t, "winws.exe", "1.9.1")).unwrap();
+    f.c.job_done(Dt::now(), JobDone::default(), &f.seen);
+    let text = f.c.top_banner().unwrap().0.text.clone();
+    assert!(text.contains(&old) && text.contains("«general»"), "{text}");
+    assert!(f.c.dialog().unwrap().text.starts_with(&format!("Вашей стратегии «{old}» больше нет")));
+    assert_eq!((f.c.selected.as_str(), f.c.prefs.get_or("Strategy", "")), ("general", old.clone()));
+
+    // следующий запуск: строка на месте, пока её не закроют
+    let again = |f: &Fake| {
+        let mut c = Control::new(Prefs::open(&f.t.0), f.c.z.clone(), &Seen::default());
+        c.launched("x");
+        c
+    };
+    let mut c = again(&f);
+    assert!(c.top_banner().unwrap().0.text.contains(&old));
+    c.close_banner();
+    assert!(again(&f).top_banner().is_none());
+    // выбор той же «general» значит, что замену одобрили
+    c.select("general");
+    assert_eq!(c.prefs.get_or("Strategy", ""), "general");
+}
+
 /// Обновление не удалось и обход не включился: ошибка показана, обход поднимет сторож.
 #[test]
 fn failed_zapret_update() {
@@ -439,7 +512,7 @@ fn failed_zapret_update() {
     f.c.release_found(Target::Zapret, false, Ok(rel("1.9.1", true)));
     f.yes();
     f.c.effects();
-    let r = JobDone { zapret: Updated { error: Some("диск полон".into()), ..Default::default() }, no_sum: false };
+    let r = JobDone { zapret: Updated { error: Some("диск полон".into()), ..Default::default() }, ..Default::default() };
     f.c.job_done(Dt::now(), r, &Seen::default());
     assert!(f.c.effects().iter().any(|e| matches!(e, Effect::Failed(_, s) if s == "диск полон")));
     f.c.tick(Dt::now(), &Seen::default(), || false);
@@ -516,13 +589,17 @@ fn remove_everything_asks_twice() {
     f.yes();
     assert_eq!(f.c.effects(), [Effect::Job(Job::Remove)]);
     // не вышло — настройки на месте
-    f.c.job_done(Dt::now(), JobDone { zapret: Updated { error: Some("отказ".into()), ..Default::default() }, no_sum: false }, &f.seen);
+    f.c.job_done(Dt::now(), JobDone { zapret: Updated { error: Some("отказ".into()), ..Default::default() }, ..Default::default() }, &f.seen);
     assert!(f.t.0.join("ZapretGUI.ini").exists() && !f.c.effects().contains(&Effect::Exit(false)));
     f.c.press_setting(Setting::Remove);
     f.yes();
     f.yes();
     f.c.effects();
-    f.c.job_done(Dt::now(), JobDone::default(), &Seen::default());
+    // ярлык не удалился: остальное удалено, а о нём сказано перед выходом
+    f.c.job_done(Dt::now(), JobDone { left: vec!["Zapret GUI.lnk: отказ".into()], ..Default::default() }, &Seen::default());
+    assert_eq!(f.c.effects(), []);
+    assert!(f.c.dialog().unwrap().text.contains("Zapret GUI.lnk"));
+    f.c.answer(Dt::now(), 0);
     assert_eq!(f.c.effects(), [Effect::Exit(false)]);
     f.c.prefs.set("WinW", "900").unwrap();
     assert!(!f.t.0.join("ZapretGUI.ini").exists() && f.t.0.join("lists/list-general-user.txt").exists());
@@ -540,8 +617,32 @@ fn missing_files_flow() {
     assert!(f.c.dialog().unwrap().text.contains("без проверки"));
     f.yes();
     assert_eq!(f.c.effects(), [Effect::Job(Job::Restore(true))]);
-    f.c.job_done(Dt::now(), JobDone::default(), &f.seen);
-    assert!(f.says("восстановлены"));
+    // антивирус удалил их снова — спросить ещё раз
+    let had = |f: &[&str]| JobDone { release: f.iter().map(|f| f.to_lowercase()).collect(), ..Default::default() };
+    let all = [r"bin\WinDivert.dll", r"bin\WinDivert64.sys", r"bin\cygwin1.dll"];
+    f.c.job_done(Dt::now(), had(&all), &f.seen);
+    assert!(f.c.dialog().unwrap().text.contains("снова пропали"), "{}", f.c.dialog().unwrap().text);
+    f.yes();
+    for n in all {
+        f.t.put(n, "x");
+    }
+    f.c.job_done(Dt::now(), had(&all), &f.seen);
+    assert!(f.says("восстановлены") && f.c.dialog().is_none());
+
+    // такого файла нет и в релизе: второй раз скачивать не предлагается
+    f.t.put("general.bat", "start \"z\" \"%BIN%winws.exe\" --fake=\"%BIN%мой файл.bin\"\r\n");
+    f.c.press_setting(Setting::Verify);
+    assert!(f.c.dialog().unwrap().text.contains(r"bin\мой файл.bin"), "{}", f.c.dialog().unwrap().text);
+    f.yes();
+    f.c.effects();
+    f.c.job_done(Dt::now(), had(&all), &f.seen);
+    for _ in 0..2 {
+        let d = f.c.dialog().unwrap();
+        assert!(d.text.contains("ни в релизе") && d.buttons.len() == 1, "{}", d.text);
+        f.yes();
+        assert_eq!(f.c.effects().iter().filter(|e| matches!(e, Effect::Job(_))).count(), 0);
+        f.c.press_setting(Setting::Verify);
+    }
 }
 
 #[test]
@@ -573,7 +674,11 @@ fn old_strategies_and_rows() {
     f.yes();
     assert_eq!(f.c.effects(), [Effect::Recycle(f.t.0.join("old-strategies"), 2)]);
     let rows = f.c.settings(3);
-    assert_eq!((TABS.len(), rows.len()), (4, 13));
+    assert_eq!((TABS.len(), rows.len(), rows[9].id), (4, 10, Setting::More), "редкие спрятаны");
+    assert!(!rows.iter().any(|r| r.id == Setting::Portable));
+    f.c.press_setting(Setting::More);
+    let rows = f.c.settings(3);
+    assert_eq!(rows.len(), 14);
     assert_eq!(rows.iter().find(|r| r.id == Setting::Portable).unwrap().look, Look::Switch(true));
 }
 
@@ -611,9 +716,129 @@ fn archives_of_the_old_program() {
 #[test]
 #[ignore = "нужен интернет"]
 fn github_answers() {
+    // файлы возвращаются из релиза той же версии, а если такого нет — из последнего
+    let t = Tmp::new("github");
+    let same = |v: &str| release_for(&Zapret::new(&t.put("service.bat", &service(v)).0)).unwrap().version;
+    assert_eq!((same("1.10.4"), same("1.0.99")), ("1.10.4".into(), zapret_release().unwrap().version));
     for r in [app_release().unwrap(), zapret_release().unwrap()] {
         println!("{} {:?} {}", r.version, r.sum, r.url);
         assert!(newer(&r.version, "0.1") && r.url.starts_with("https://github.com/"));
     }
     println!("{:?}", zapret_version());
+}
+
+/// В письме о проблеме есть VPN, YouTube WS и находки диагностики, но нет названий VPN и своих сайтов.
+#[test]
+fn report_facts() {
+    use zcore::control::PickCheck;
+    use zcore::diag::{Item, Level};
+    use zcore::report::{health, hide_private};
+    let f = control("facts", "", false);
+    assert!(health(&f.c, None).contains("Диагностика: проверяю"));
+    let item = |level, title: &str| Item { level, title: title.into(), detail: "10.0.0.7".into(), fix: None };
+    let items = vec![item(Level::Bad, "Найден AdGuard"), item(Level::Warn, "Нет DNS"), item(Level::Ok, "Прокси выключен")];
+    let vpn = |past| PickCheck { tun: Some("Мой VPN".into()), fake: Some("a → 198.18.0.1".into()), past, ..Default::default() };
+    let s = health(&f.c, Some(&(vpn(true), items.clone())));
+    assert!(s.contains("VPN: включён, подменяет адреса, проверки идут мимо него") && s.contains("YouTube WS:"), "{s}");
+    assert!(s.contains("[плохо] Найден AdGuard") && s.contains("[внимание] Нет DNS") && !s.contains("Прокси"), "{s}");
+    assert!(!s.contains("Мой VPN") && !s.contains("198.18") && !s.contains("10.0.0.7"), "{s}");
+    assert!(health(&f.c, Some(&(vpn(false), items))).contains("проверки идут через него"));
+    let s = health(&f.c, Some(&Default::default()));
+    assert!(s.contains("VPN: нет") && s.contains("Диагностика: всё в порядке"), "{s}");
+
+    let log = "работает VPN (Мой VPN) — мимо\nСвой сервис не открывается: Дом (https://dom.ru)\nhttps://dom.ru/x";
+    let own = [("Дом".to_string(), "https://dom.ru".to_string())];
+    assert_eq!(hide_private(log, &["Мой VPN".into()], &own), "работает VPN (VPN) — мимо\nСвой сервис не открывается: свой сайт\nсвой сайт/x");
+}
+
+/// Помощник «Игра сломалась»: шаги, виновник, возврат настроек — в том числе если программу закрыли посередине.
+#[test]
+fn game_helper() {
+    use zcore::zapret::{GameMode, Ipset};
+    let step = |f: &mut Fake, i: usize, on: bool| {
+        f.c.answer(Dt::now(), i);
+        let e: Vec<_> = f.c.effects().into_iter().filter(|e| matches!(e, Effect::Start(..) | Effect::Stop)).collect();
+        if !e.is_empty() {
+            assert!(f.c.dialog().is_none(), "пока обход переключается, вопроса нет");
+            f.seen.pids = if on { vec![7] } else { vec![] };
+            f.c.finished(Dt::now(), Ok(on.then_some(7)), &f.seen);
+            f.c.effects();
+        }
+        e
+    };
+    let begin = |name: &str| {
+        let mut f = control(name, "", true);
+        let mut g = f.c.z.game();
+        g.mode = GameMode::Udp;
+        f.c.z.set_game(&g).unwrap();
+        f.t.put("lists/ipset-all.txt", "1.2.3.0/24\r\n");
+        assert_eq!(f.c.z.ipset_mode(), Ipset::Loaded);
+        f.c.game_help();
+        assert_eq!(step(&mut f, 1, false), [Effect::Stop]);
+        assert!(f.c.dialog().unwrap().text.starts_with("Шаг 1 из 3. Обход выключен."), "{}", f.c.dialog().unwrap().text);
+        f
+    };
+    let state = |f: &Fake| (f.c.z.game().mode, f.c.z.ipset_mode(), f.c.prefs.get_or("GameHelp", ""));
+    let start = [Effect::Start("general".into(), false)];
+    let was = (GameMode::Udp, Ipset::Loaded, String::new());
+
+    // мешает игровой фильтр, и его оставляют выключенным
+    let mut f = begin("game1");
+    f.c.window_closed();
+    assert!(f.c.dialog().is_some(), "вопрос ждёт, пока человек играет");
+    assert_eq!(step(&mut f, 2, true), start);
+    assert_eq!(state(&f), (GameMode::Disabled, Ipset::Loaded, "udp|loaded".into()));
+    assert!(f.c.dialog().unwrap().text.contains("без игрового фильтра"));
+    assert_eq!(step(&mut f, 2, true), []);
+    assert!(f.c.dialog().unwrap().text.contains("игре мешает игровой фильтр"));
+    assert_eq!(step(&mut f, 1, true), []);
+    assert_eq!(state(&f), (GameMode::Disabled, Ipset::Loaded, String::new()));
+    assert!(f.c.dialog().is_none());
+
+    // мешает IPSet, но человек просит вернуть
+    let mut f = begin("game2");
+    step(&mut f, 2, true);
+    assert_eq!(step(&mut f, 1, true), start);
+    assert_eq!(state(&f).1, Ipset::None);
+    step(&mut f, 2, true);
+    assert!(f.c.dialog().unwrap().text.contains("игре мешает IPSet"));
+    assert_eq!(step(&mut f, 0, true), start);
+    assert_eq!(state(&f), was);
+    assert_eq!(f.t.text("lists/ipset-all.txt"), "1.2.3.0/24\r\n");
+
+    // виновата стратегия
+    let mut f = begin("game3");
+    step(&mut f, 2, true);
+    step(&mut f, 1, true);
+    assert_eq!(step(&mut f, 1, true), start);
+    assert_eq!(state(&f), was);
+    assert!(f.c.dialog().unwrap().text.contains("сама стратегия"));
+    step(&mut f, 1, true);
+    assert!(f.c.setup().is_some());
+
+    // обход ни при чём
+    let mut f = begin("game4");
+    assert_eq!(step(&mut f, 1, true), start);
+    assert_eq!(state(&f), was);
+    assert!(f.c.dialog().unwrap().text.contains("дело не в нём"));
+
+    // программу закрыли посередине: следующий запуск всё вернёт и включит обход
+    let mut f = begin("game5");
+    step(&mut f, 2, true);
+    let mut c = Control::new(Prefs::open(&f.t.0), f.c.z.clone(), &Seen::default());
+    c.launched("x");
+    assert!(c.effects().contains(&start[0]));
+    assert_eq!((c.z.game().mode, c.z.ipset_mode(), c.prefs.get_or("GameHelp", "")), was);
+
+    // обход не включился на шаге: настройки вернулись, вопроса нет
+    let mut f = begin("game6");
+    f.c.answer(Dt::now(), 2);
+    f.c.finished(Dt::now(), Err("сбой".into()), &Seen::default());
+    assert!(f.c.dialog().is_none_or(|d| !d.text.contains("Шаг")), "{:?}", f.c.dialog());
+    assert_eq!(state(&f), was);
+
+    // выключенный обход не виноват
+    let mut f = control("game7", "", false);
+    f.c.game_help();
+    assert!(f.c.dialog().unwrap().text.contains("Обход сейчас выключен"));
 }

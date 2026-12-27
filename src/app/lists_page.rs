@@ -1,5 +1,9 @@
 //! Страница «Сайты и списки» и окно со списком.
 use zcore::{lang::t, tf};
+#[cfg(not(feature = "demo"))]
+use super::bypass;
+#[cfg(feature = "demo")]
+use super::demo as bypass;
 use super::engine::{App, with, with_app};
 use super::home_page::{Same, put, tone};
 use super::tray;
@@ -8,6 +12,11 @@ use slint::ComponentHandle;
 use zcore::control::{Control, EditKind, Tile};
 use zcore::dt::Dt;
 use zcore::{read_text, sys};
+
+thread_local! {
+    /// Запущенные программы: имя файла и заголовок окна.
+    static RUNNING: std::cell::RefCell<Vec<(String, String)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
 
 impl Same for EditItem {
     fn same(&self, b: &Self) -> bool {
@@ -63,6 +72,11 @@ pub fn connect(ui: &MainWindow) {
                 }
             });
         })
+    });
+    e.on_add_running(|name| with(|c| c.add_program(&name)));
+    e.on_refresh_running(|| {
+        RUNNING.set(bypass::running_programs());
+        with(|_| {});
     });
     e.on_save(|restart| with(|c| c.edit_save(restart)));
     e.on_close(|| with(Control::close_editor));
@@ -120,8 +134,17 @@ pub fn sync(ui: &MainWindow, c: &Control) {
     }
 
     let e = ui.global::<Edit>();
+    let opened = !e.get_open();
     e.set_open(c.editor().is_some());
     if let Some(x) = c.editor() {
+        if x.kind == EditKind::Apps {
+            if opened {
+                RUNNING.set(bypass::running_programs());
+            }
+            let mine = c.programs();
+            let rest = RUNNING.with_borrow(|r| r.iter().filter(|(n, _)| !mine.iter().any(|m| m.eq_ignore_ascii_case(n))).cloned().collect::<Vec<_>>());
+            put(e.get_running(), |m| e.set_running(m), rest.into_iter().map(|(n, title)| EditItem { index: 0, text: n.into(), sub: title.into(), on: false }).collect());
+        }
         e.set_title(x.kind.title().into());
         e.set_hint(x.kind.hint().into());
         e.set_placeholder(x.kind.placeholder().into());

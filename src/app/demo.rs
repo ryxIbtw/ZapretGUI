@@ -47,7 +47,18 @@ pub fn check(own: &[String], _: impl FnOnce(&str) + Send + 'static) -> Sites {
     let yt = on.as_ref().is_some_and(|(s, _)| !s.contains("ALT2"));
     let r = |ok: bool, ms| ok.then_some(ms);
     let ms = vec![r(yt, 124), r(true, 96), r(yt && !on.as_ref().is_some_and(|(s, _)| s.contains("EXP")), 141), r(on.is_some(), 88), r(on.is_some(), 102), r(on.is_some(), 79)];
-    Sites { ms, fails: String::new(), net: true, fake: None, own: own.iter().map(|_| Some(210)).collect() }
+    Sites { ms, net: true, own: own.iter().map(|_| Some(210)).collect(), past: past(), ..Default::default() }
+}
+
+/// Показать, как программа выглядит при VPN, мимо которого идут проверки.
+fn past() -> bool {
+    std::env::var_os("ZG_PAST_VPN").is_some()
+}
+
+pub fn running_programs() -> Vec<(String, String)> {
+    [("chrome.exe", "Новая вкладка"), ("Discord.exe", "Друзья — Discord"), ("game.exe", "Показательная игра"), ("steam.exe", "Steam")]
+        .map(|(n, t)| (n.into(), t.into()))
+        .into()
 }
 
 pub fn first_problem(_: &Zapret, _: &std::path::Path, _: &str) -> Option<(String, String)> {
@@ -56,10 +67,10 @@ pub fn first_problem(_: &Zapret, _: &std::path::Path, _: &str) -> Option<(String
 
 pub fn pick_check() -> PickCheck {
     std::thread::sleep(Duration::from_millis(700));
-    PickCheck { curl: true, tun: Some("Показательный VPN".into()), fake: None }
+    PickCheck { curl: true, tun: Some("Показательный VPN".into()), fake: None, past: past() }
 }
 
-pub fn pick(_: &Zapret, list: &[String], mode: Mode, _: bool, cancelled: flow_test::Cancel, on: &mut dyn FnMut(Event)) -> Outcome {
+pub fn pick(_: &Zapret, list: &[String], mode: Mode, _: bool, _: bool, cancelled: flow_test::Cancel, on: &mut dyn FnMut(Event)) -> Outcome {
     let mut start = |s: &str| {
         *ON.lock().unwrap() = Some((s.into(), false));
         if s.contains("ALT3") { Err("показательная ошибка".into()) } else { Ok(()) }
@@ -126,14 +137,20 @@ pub fn clear_discord() -> usize {
 }
 
 /// Сайты с «block» в названии «не открываются», с «broken» — не открываются при включённом обходе.
-/// У «blockname» нет адреса, «blocklocal» подменён, «blockip» не отвечает.
-pub fn probe_site(url: &str) -> (Option<u32>, Option<Stop>) {
+/// У «blockname» нет адреса, «blockdns» — DNS молчит, «blocklocal» подменён, «blockip» не отвечает, у «blockcert» плохой
+/// сертификат, с «blocktls» нет защищённого соединения. «vpn» в названии — работает обычный VPN.
+pub fn probe_site(url: &str) -> (Option<u32>, Option<Stop>, Option<String>, bool) {
     std::thread::sleep(Duration::from_millis(400));
+    let vpn = url.contains("vpn").then(|| "WireGuard Tunnel".to_string());
     if !url.contains("block") && !url.contains("broken") {
-        return (Some(137), None);
+        return (Some(137), None, vpn, past());
     }
-    let stop = [("blockname", Stop::Name), ("blocklocal", Stop::Local), ("blockip", Stop::Address)].iter().find(|(s, _)| url.contains(s));
-    (None, Some(stop.map_or(Stop::Answer, |s| s.1)))
+    let stops = [
+        ("blockname", Stop::Name), ("blockdns", Stop::Dns), ("blocklocal", Stop::Local), ("blockip", Stop::Address), ("blockcert", Stop::Cert),
+        ("blocktls", Stop::Secure),
+    ];
+    let stop = stops.iter().find(|(s, _)| url.contains(s));
+    (None, Some(stop.map_or(Stop::Answer, |s| s.1)), vpn, past())
 }
 
 /// «block» не открывается и без обхода, «broken» открывается только без него.
@@ -186,7 +203,7 @@ pub fn find_release(_: Target) -> Result<Release, String> {
 
 pub fn job(_: &Zapret, job: Job, _: update::Cancel) -> JobDone {
     std::thread::sleep(Duration::from_millis(1500));
-    let failed = |e: &str| JobDone { zapret: Updated { error: Some(e.into()), ..Default::default() }, no_sum: false };
+    let failed = |e: &str| JobDone { zapret: Updated { error: Some(e.into()), ..Default::default() }, ..Default::default() };
     match job {
         Job::App(_) => failed("В показе программа не обновляется."),
         Job::Zapret(_, on) => {
@@ -194,7 +211,7 @@ pub fn job(_: &Zapret, job: Job, _: update::Cancel) -> JobDone {
                 *ON.lock().unwrap() = Some((name.clone(), service));
                 (name, Some(1))
             });
-            JobDone { zapret: Updated { error: None, moved: vec!["моя старая".into()], started }, no_sum: false }
+            JobDone { zapret: Updated { error: None, moved: vec!["моя старая".into()], started }, ..Default::default() }
         }
         Job::Restore(blind) => JobDone { no_sum: !blind, ..Default::default() },
         Job::Remove => {

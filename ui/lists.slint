@@ -1,6 +1,6 @@
 // Страница «Сайты и списки» и окно со списком (домены, сервисы, программы, профили).
 import { Theme, Label, Card, Icon, L } from "theme.slint";
-import { Press, IconButton, Pill, Link, TextField, Modal } from "widgets.slint";
+import { Press, IconButton, Pill, Link, TextField, Modal, Push, Sheet } from "widgets.slint";
 import { Home } from "home.slint";
 
 export global Lists {
@@ -52,6 +52,10 @@ export global Edit {
     callback import();
     callback export-file();
     callback browse();
+    // запущенные программы, которых ещё нет в списке
+    in property <[EditItem]> running;
+    callback add-running(string);
+    callback refresh-running();
     callback save(bool);
     callback close();
 }
@@ -88,7 +92,7 @@ component OtherLists inherits VerticalLayout {
     }
 }
 
-export component ListsPage inherits Rectangle {
+export component ListsPage inherits Sheet {
     Flickable {
         x: 0; y: 0; width: root.width; height: root.height;
         content-height: box.preferred-height;
@@ -159,11 +163,37 @@ export component EditBox inherits Modal {
                     x: 4px; y: 4px + i * 36px; width: parent.width - 8px; height: 36px; border-radius: 8px;
                     background: t.has-hover ? Theme.hover : transparent;
                     t := TouchArea { mouse-cursor: Edit.profiles ? pointer : default; clicked => { Edit.use(e.index); } }
+                    Push { enabled: Edit.profiles; round: 8px; gap: 0px; go => { Edit.use(e.index); } }
                     HorizontalLayout {
                         padding-left: 12px; padding-right: 4px; spacing: 10px;
                         Label { text: e.text; color: e.on ? Theme.accent : Theme.text; horizontal-stretch: e.sub == "" ? 1 : 0; }
                         if e.sub != "" : Label { text: e.sub; font-size: 13px; color: Theme.muted; horizontal-stretch: 1; }
                         VerticalLayout { alignment: center; IconButton { width: 26px; height: 26px; icon: "M18 6L6 18 M6 6l12 12"; clicked => { Edit.remove(e.index); } } }
+                    }
+                }
+            }
+        }
+        if Edit.apps : HorizontalLayout {
+            spacing: 14px; height: 20px;
+            Label { text: L.t("Запущены сейчас: нажмите, чтобы добавить", "Running now: click to add"); font-size: 13px; color: Theme.muted; horizontal-stretch: 1; }
+            Link { text: L.t("Обновить", "Refresh"); clicked => { Edit.refresh-running(); } }
+        }
+        if Edit.apps : Rectangle {
+            vertical-stretch: 1; min-height: 60px;
+            background: Theme.bg; border-radius: 10px; clip: true;
+            if Edit.running.length == 0 : Label { text: L.t("Других программ с окном нет", "No other programs with a window"); color: Theme.dim; }
+            Flickable {
+                content-height: Edit.running.length * 36px + 8px;
+                for r[i] in Edit.running : Rectangle {
+                    x: 4px; y: 4px + i * 36px; width: parent.width - 8px; height: 36px; border-radius: 8px;
+                    background: rt.has-hover ? Theme.hover : transparent;
+                    rt := TouchArea { mouse-cursor: pointer; clicked => { Edit.add-running(r.text); } }
+                    Push { round: 8px; gap: 0px; go => { Edit.add-running(r.text); } }
+                    HorizontalLayout {
+                        padding-left: 12px; padding-right: 10px; spacing: 10px;
+                        Label { text: r.text; }
+                        Label { text: r.sub; font-size: 13px; color: Theme.muted; horizontal-stretch: 1; }
+                        VerticalLayout { alignment: center; Icon { width: 16px; height: 16px; commands: "M12 5v14 M5 12h14"; stroke: rt.has-hover ? Theme.accent : Theme.muted; } }
                     }
                 }
             }

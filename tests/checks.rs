@@ -67,35 +67,59 @@ fn http_client() {
         assert_eq!(r.body(100).unwrap().len(), 11);
     }
     assert_eq!(count.load(Ordering::SeqCst), 1); // одно соединение на все запросы
-    assert!(net::probe(&ok, sec).is_some() && net::probe(&ok, sec).is_some());
+    assert!(net::probe(&ok, sec, &None).is_some() && net::probe(&ok, sec, &None).is_some());
     // проверки — каждая новым соединением, хотя рядом есть готовое открытое
     assert_eq!(count.load(Ordering::SeqCst), 3);
 
     // любой ответ значит, что сайт открылся; по перенаправлению не ходим
     let (missing, _) = server("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
     let (moved, _) = server("HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/\r\nContent-Length: 0\r\n\r\n");
-    assert!(net::probe(&missing, sec).is_some() && net::probe(&moved, sec).is_some());
+    assert!(net::probe(&missing, sec, &None).is_some() && net::probe(&moved, sec, &None).is_some());
     assert!(net::download(&missing, net::APP, "", sec, 100).unwrap_err().contains("404"));
 
     // молчащий сервер: ждём не дольше заданного
     let (silent, _) = server("");
     let t = Instant::now();
-    assert!(net::probe(&silent, Duration::from_millis(400)).is_none() && t.elapsed() < sec);
-    assert!(net::probe("http://127.0.0.1:1/", sec).is_none() && net::probe("ерунда", sec).is_none());
+    assert!(net::probe(&silent, Duration::from_millis(400), &None).is_none() && t.elapsed() < sec);
+    assert!(net::probe("http://127.0.0.1:1/", sec, &None).is_none() && net::probe("ерунда", sec, &None).is_none());
 }
 
 /// Где остановился сайт, который не открылся.
 #[test]
 fn where_the_site_stopped() {
-    use zcore::net::{Stop, where_stopped};
+    use zcore::net::{Stop, probe_site, stopped, where_stopped};
     let limit = Duration::from_secs(4);
     let (url, _) = server(""); // соединение есть, ответа нет
-    assert_eq!(where_stopped(&url, limit), Some(Stop::Answer));
+    assert_eq!(where_stopped(&url, limit, &None), Some(Stop::Answer));
     let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port(); // уже закрыт
-    assert_eq!(where_stopped(&format!("http://127.0.0.1:{port}"), limit), Some(Stop::Address));
-    assert_eq!(where_stopped("http://localhost/x", limit), Some(Stop::Local));
-    assert_eq!(where_stopped("https://a..b", limit), Some(Stop::Name));
-    assert_eq!(where_stopped("ftp://x", limit), None);
+    assert_eq!(where_stopped(&format!("http://127.0.0.1:{port}"), limit, &None), Some(Stop::Address));
+    assert_eq!(where_stopped("http://localhost/x", limit, &None), Some(Stop::Local));
+    assert_eq!(where_stopped("https://a..b", limit, &None), Some(Stop::Name));
+    assert_eq!(where_stopped("ftp://x", limit, &None), None);
+    // DNS молчит или не смог ответить — это ещё не «такого адреса нет»
+    let short = Duration::from_millis(100);
+    let slow = |_: &str, _| {
+        std::thread::sleep(Duration::from_secs(1));
+        Ok(vec![])
+    };
+    assert_eq!(stopped("https://x.com", short, &None, slow), Some(Stop::Dns));
+    let again = |code| stopped("https://x.com", limit, &None, move |_, _| Err(std::io::Error::from_raw_os_error(code)));
+    assert_eq!((again(11002), again(11001)), (Some(Stop::Dns), Some(Stop::Name)));
+
+    // сервер отказал в защищённом соединении (сообщение TLS «handshake failure») или просто оборвал его
+    let tls = |reply: &'static [u8]| {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("https://{}/", l.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for mut s in l.incoming().flatten() {
+                let _ = s.read(&mut [0; 4096]);
+                let _ = s.write_all(reply);
+            }
+        });
+        probe_site(&url, Duration::from_secs(5), limit, &None)
+    };
+    assert_eq!(tls(&[0x15, 3, 3, 0, 2, 2, 40]), (None, Some(Stop::Secure)));
+    assert_eq!(tls(&[]), (None, Some(Stop::Answer)));
 }
 
 #[test]
@@ -334,4 +358,100 @@ fn folder_and_discord() {
     assert_eq!(diag::clear_discord_cache(&t.0, |e| closed.borrow_mut().push(e.to_string())), 2);
     assert_eq!(*closed.borrow(), ["Discord.exe", "DiscordPTB.exe"]);
     assert!(!t.0.join("discord/Cache").exists() && t.0.join("discord/Local Storage").exists());
+}
+
+// ---------- мимо VPN ----------
+
+#[test]
+fn reads_dns_answers() {
+    use zcore::direct::{dns_answer, dns_query};
+    let q = dns_query(0x1234, "ya.ru").unwrap();
+    assert_eq!(q, b"\x12\x34\x01\0\0\x01\0\0\0\0\0\0\x02ya\x02ru\0\0\x01\0\x01");
+    assert!(dns_query(1, "a..b").is_none() && dns_query(1, &"x".repeat(64)).is_none());
+    // вопрос, псевдоним со ссылкой на имя и два адреса
+    let mut a = q.clone();
+    (a[2], a[3], a[7]) = (0x81, 0x80, 3);
+    a.extend(b"\xC0\x0C\0\x05\0\x01\0\0\0\x3C\0\x04\x01a\xC0\x0C");
+    for ip in [[1, 2, 3, 4], [5, 6, 7, 8]] {
+        a.extend(b"\xC0\x0C\0\x01\0\x01\0\0\0\x3C\0\x04");
+        a.extend(ip);
+    }
+    assert_eq!(dns_answer(0x1234, &a).unwrap(), ["1.2.3.4".parse::<std::net::Ipv4Addr>().unwrap(), "5.6.7.8".parse().unwrap()]);
+    assert!(dns_answer(0x1235, &a).is_none(), "ответ на чужой вопрос");
+    assert!(dns_answer(0x1234, &a[..a.len() - 2]).is_none(), "ответ обрезан");
+    a[3] = 0x83;
+    assert_eq!(dns_answer(0x1234, &a), Some(Vec::new()), "такого имени нет");
+    a[3] = 0x82;
+    assert!(dns_answer(0x1234, &a).is_none(), "сервер не справился");
+    assert!(dns_answer(1, b"").is_none());
+}
+
+#[test]
+fn middleman_understands_requests() {
+    use zcore::direct::{To, target};
+    let to = |host: &str, port, request: Option<&str>| Some(To { host: host.into(), port, request: request.map(Into::into) });
+    assert_eq!(target("CONNECT discord.com:443 HTTP/1.1\r\nHost: discord.com\r\n\r\n"), to("discord.com", 443, None));
+    let text = "GET http://a.ru:8080/x?y=1 HTTP/1.1\r\nProxy-Connection: Keep-Alive\r\nHost: a.ru\r\n\r\n";
+    assert_eq!(target(text), to("a.ru", 8080, Some("GET /x?y=1 HTTP/1.1\r\nHost: a.ru\r\n\r\n")));
+    assert_eq!(target("GET http://a.ru HTTP/1.1\r\n\r\n").unwrap().request.unwrap(), "GET / HTTP/1.1\r\n\r\n");
+    assert!(target("ерунда\r\n\r\n").is_none() && target("GET /x HTTP/1.1\r\n\r\n").is_none());
+}
+
+/// «Сетевая карта» — сам компьютер: посредник доводит запрос до сайта, а закрытый порт не выглядит ответом.
+#[test]
+fn goes_through_the_middleman() {
+    use zcore::diag::Card;
+    use zcore::direct::Direct;
+    use zcore::net::{Stop, where_stopped};
+    let here = std::net::Ipv4Addr::LOCALHOST;
+    let way = Some(Direct::open(Card { ip: here, dns: Vec::new() }).unwrap());
+    let sec = Duration::from_secs(3);
+    let (ok, _) = server("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+    assert!(net::probe(&ok, sec, &way).is_some());
+    assert_eq!(net::download_by(&way, &ok, "x", "", sec, 100).unwrap(), "ok");
+    assert!(net::probe("http://127.0.0.1:1/", sec, &way).is_none(), "закрытый порт");
+    assert_eq!(where_stopped("http://127.0.0.1:1/", sec, &way), Some(Stop::Address));
+    assert_eq!(where_stopped(&ok, sec, &way), Some(Stop::Answer));
+    // после последнего владельца посредник закрывается
+    let proxy: std::net::SocketAddr = way.as_ref().unwrap().proxy().parse().unwrap();
+    drop(way);
+    let t = Instant::now();
+    while std::net::TcpStream::connect_timeout(&proxy, Duration::from_millis(300)).is_ok() {
+        assert!(t.elapsed() < sec, "посредник остался");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Только вручную и при включённом VPN: `cargo test --test checks past_vpn_live -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn past_vpn_live() {
+    use zcore::{direct, flow_test, net_check};
+    println!("VPN: {:?}, подмена: {:?}, карта: {}", diag::tunnel_vpn(), diag::fake_ip(), diag::real_card().is_some());
+    let t = Instant::now();
+    let way = direct::way();
+    println!("дорога: {} за {:?}", way.is_some(), t.elapsed());
+    let d = way.as_ref().expect("VPN выключен");
+    let t = Instant::now();
+    println!("работает: {} за {:?}", d.works(), t.elapsed());
+    let limit = Duration::from_secs(5);
+    let mut urls = net_check::urls().to_vec();
+    urls.extend(["https://ya.ru".into(), "https://github.com".into(), "http://www.msftconnecttest.com/connecttest.txt".into()]);
+    for (name, way) in [("через VPN", &None), ("мимо VPN", &way)] {
+        let t = Instant::now();
+        let ms = net_check::probe_all(&urls, limit, way);
+        println!("{name}, всего {:?}", t.elapsed());
+        for (u, ms) in urls.iter().zip(ms) {
+            println!("  {u}: {ms:?}{}", if ms.is_none() { format!(" {:?}", net::where_stopped(u, Duration::from_secs(4), way)) } else { String::new() });
+        }
+    }
+    for host in ["www.youtube.com", "discord.com", "ya.ru"] {
+        println!("{host}: DNS карты {:?}, найдено {:?}, пинг {:?} (через VPN {:?})", d.card_dns(host).map(|v| v.len()), d.lookup(host).map(|v| v.len()), flow_test::ping(host, &way), flow_test::ping(host, &None));
+    }
+    println!("QUIC YouTube: мимо VPN {:?}, через VPN {:?}", diag::quic_probe("www.youtube.com", limit, &way), diag::quic_probe("www.youtube.com", limit, &None));
+    let targets = [("ya", "https://ya.ru"), ("yt", "https://www.youtube.com"), ("dc", "https://discord.com"), ("gh", "https://github.com")];
+    let targets = targets.map(|(n, u)| flow_test::Target { name: n.into(), url: Some(u.into()), ping: u[8..].into() });
+    for (name, way) in [("через VPN", &None), ("мимо VPN", &way)] {
+        println!("curl {name}:\n{}", flow_test::run_standard(name, &targets, way, &|| false).details.join("\n"));
+    }
 }

@@ -4,7 +4,7 @@
 //! Окно остаётся обычным окном Windows (тень, прилипание к краям, анимация), но верхней рамки у него нет: её место
 //! занимает страница. Чем служит точка вверху окна, решает `zone` в ui/main.slint.
 use super::engine;
-use crate::{Frame, MainWindow};
+use crate::{Frame, MainWindow, Theme};
 use slint::ComponentHandle;
 use std::cell::{Cell, RefCell};
 use std::time::Duration;
@@ -32,6 +32,8 @@ fn ui() -> Option<MainWindow> {
 pub fn connect(ui: &MainWindow) {
     MINIMIZED.set(false);
     UI.set(Some(ui.as_weak()));
+    let weak = ui.as_weak();
+    ui.global::<Theme>().on_tab(move |back| if let Some(ui) = weak.upgrade() { super::look::tab(ui.window(), back) });
     ui.global::<Frame>().on_command(|n| {
         let h = super::tray::window_handle() as HWND;
         if h.is_null() {
@@ -217,6 +219,13 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _: usi
         WM_MOUSEWHEEL if wp & CTRL != 0 => {
             engine::with(|c| c.zoom((wp >> 16) as i16 > 0));
             0
+        }
+        // щелчок мышью убирает рамку вокруг кнопки, выбранной клавишей Tab
+        WM_LBUTTONDOWN => {
+            if let Some(ui) = ui() {
+                ui.global::<Theme>().set_ring(false);
+            }
+            usual()
         }
         // коды клавиш, а не буквы: работает и в русской раскладке
         WM_KEYDOWN if (wp == 0x4B || wp == 0x46) && unsafe { GetKeyState(i32::from(VK_CONTROL)) } < 0 && engine::start_search() => 0,

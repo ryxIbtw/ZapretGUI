@@ -1,4 +1,5 @@
 //! Диагностика (как service.bat → Run Diagnostics): что мешает обходу и как это исправить.
+use super::direct::{self, Way};
 use super::folder_acl;
 use super::lang::t;
 use super::net::{self, APP, Client, within};
@@ -11,7 +12,7 @@ use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::ERROR_BUFFER_OVERFLOW;
 use windows_sys::Win32::NetworkManagement::IpHelper::*;
 use windows_sys::Win32::NetworkManagement::Ndis::IfOperStatusUp;
-use windows_sys::Win32::Networking::WinSock::{AF_INET, AF_INET6, AF_UNSPEC, SOCKADDR_IN, SOCKADDR_IN6};
+use windows_sys::Win32::Networking::WinSock::{AF_INET, AF_INET6, AF_UNSPEC, SOCKADDR, SOCKADDR_IN, SOCKADDR_IN6};
 use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
 
 const PROXY_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings";
@@ -104,8 +105,16 @@ impl Item {
 /// что ZapretGUI и curl в нём в исключениях.
 pub fn run(z: &Zapret, app: &Path, accepted_vpn: &str) -> Vec<Item> {
     // сетевые проверки идут одновременно с остальными и не дольше 12 секунд
-    let checks: [fn() -> Option<Item>; 4] = [dns_check, clock_check, ipv6_check, || Some(quic_check("www.youtube.com"))];
-    let network = std::thread::spawn(move || sys::parallel(&checks, 4, |c| within(Duration::from_secs(12), *c)));
+    // и мимо VPN, если он включён и пускает
+    let way = direct::way().filter(|d| d.works());
+    let past = way.is_some();
+    let checks: [fn(&Way) -> Option<Item>; 4] = [dns_check, |_| clock_check(), |_| ipv6_check(), |way| Some(quic_check("www.youtube.com", way))];
+    let network = std::thread::spawn(move || {
+        sys::parallel(&checks, 4, |c| {
+            let (c, way) = (*c, way.clone());
+            within(Duration::from_secs(12), move || c(&way))
+        })
+    });
     let services = winws::services();
     let mut list = service_checks(&services);
     list.push(proxy_check());
@@ -115,7 +124,11 @@ pub fn run(z: &Zapret, app: &Path, accepted_vpn: &str) -> Vec<Item> {
     } else {
         bad(t("Найден AdGuard", "AdGuard found"), t("Может мешать работе Discord", "May break Discord"))
     });
-    list.extend(vpn_item(tunnel_vpn(), fake_ip(), accepted_vpn));
+    if past {
+        list.push(ok(t("VPN включён, сайты проверяются мимо него", "A VPN is on, the sites are checked past it")));
+    } else {
+        list.extend(vpn_item(tunnel_vpn(), fake_ip(), accepted_vpn));
+    }
     list.push(if has_doh(DOH_KEY) {
         ok(t("Защищённый DNS настроен", "Secure DNS is configured"))
     } else {
@@ -263,7 +276,7 @@ pub struct HostsDiff {
 }
 
 /// Строки «адрес сайт сайт…» без комментариев; всё непохожее пропускается.
-fn hosts_entries(text: &str) -> Vec<(IpAddr, String)> {
+pub(super) fn hosts_entries(text: &str) -> Vec<(IpAddr, String)> {
     let host = |h: &str| h.contains('.') && h.len() < 254 && h.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'));
     let line = |l: &str| {
         let mut words = l.split('#').next().unwrap_or_default().split_whitespace();
@@ -399,6 +412,35 @@ struct Adapter {
     ipv6: Vec<std::net::Ipv6Addr>,
     /// Роутер, через который идёт интернет.
     gateway: Option<Ipv4Addr>,
+    ipv4: Option<Ipv4Addr>,
+    dns: Vec<Ipv4Addr>,
+    /// Чем меньше, тем охотнее Windows пользуется этим подключением.
+    metric: u32,
+    kind: u32,
+}
+
+/// Настоящая сетевая карта: её адрес и DNS-серверы.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Card {
+    pub ip: Ipv4Addr,
+    pub dns: Vec<Ipv4Addr>,
+}
+
+/// Через какую сетевую карту компьютер вышел бы в интернет без VPN; None — непонятно, и лучше не гадать.
+pub fn real_card() -> Option<Card> {
+    // у VPN бывает и обычное название, но такие виды подключений есть только у туннелей
+    let virt = |a: &Adapter| a.loopback || [IF_TYPE_PPP, IF_TYPE_TUNNEL, IF_TYPE_PROP_VIRTUAL].contains(&a.kind) || a.is_tunnel();
+    let own = |a: &Adapter| a.gateway.is_some() && a.ipv4.is_some_and(|ip| !is_fake(ip));
+    let best = adapters().into_iter().filter(|a| !virt(a) && own(a)).min_by_key(|a| a.metric)?;
+    // DNS на самом компьютере (AdGuard Home и другие) с сетевой карты недоступен
+    let dns = best.dns.into_iter().filter(|ip| !ip.is_loopback() && !ip.is_unspecified() && !is_fake(*ip)).collect();
+    Some(Card { ip: best.ipv4?, dns })
+}
+
+impl Adapter {
+    fn is_tunnel(&self) -> bool {
+        looks_like_tunnel(&format!("{} {}", self.description, self.name))
+    }
 }
 
 /// Включённые сетевые подключения.
@@ -408,7 +450,7 @@ fn adapters() -> Vec<Adapter> {
     for _ in 0..3 {
         let mut buf = vec![0u64; size as usize / 8 + 1];
         let first = buf.as_mut_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
-        let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER | GAA_FLAG_INCLUDE_GATEWAYS;
+        let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_INCLUDE_GATEWAYS;
         match unsafe { GetAdaptersAddresses(u32::from(AF_UNSPEC), flags, std::ptr::null(), first, &mut size) } {
             ERROR_BUFFER_OVERFLOW => continue,
             0 => {}
@@ -420,24 +462,31 @@ fn adapters() -> Vec<Adapter> {
             if a.OperStatus != IfOperStatusUp {
                 continue;
             }
-            let mut ipv6 = Vec::new();
+            let v4 = |sa: *const SOCKADDR| {
+                let ok = !sa.is_null() && unsafe { (*sa).sa_family } == AF_INET;
+                ok.then(|| Ipv4Addr::from(unsafe { (*sa.cast::<SOCKADDR_IN>()).sin_addr.S_un.S_addr }.to_ne_bytes()))
+            };
+            let (mut ipv4, mut ipv6) = (None, Vec::new());
             let mut u = a.FirstUnicastAddress.cast_const();
             while let Some(addr) = unsafe { u.as_ref() } {
                 u = addr.Next;
                 let sa = addr.Address.lpSockaddr;
+                ipv4 = ipv4.or_else(|| v4(sa));
                 if !sa.is_null() && unsafe { (*sa).sa_family } == AF_INET6 {
                     ipv6.push(unsafe { (*sa.cast::<SOCKADDR_IN6>()).sin6_addr.u.Byte }.into());
                 }
+            }
+            let mut dns = Vec::new();
+            let mut d = a.FirstDnsServerAddress.cast_const();
+            while let Some(addr) = unsafe { d.as_ref() } {
+                d = addr.Next;
+                dns.extend(v4(addr.Address.lpSockaddr));
             }
             let mut gateway = None;
             let mut g = a.FirstGatewayAddress.cast_const();
             while let Some(addr) = unsafe { g.as_ref() } {
                 g = addr.Next;
-                let sa = addr.Address.lpSockaddr;
-                if !sa.is_null() && unsafe { (*sa).sa_family } == AF_INET {
-                    let ip = Ipv4Addr::from(unsafe { (*sa.cast::<SOCKADDR_IN>()).sin_addr.S_un.S_addr }.to_ne_bytes());
-                    gateway = gateway.or(Some(ip).filter(|ip| !ip.is_unspecified()));
-                }
+                gateway = gateway.or(v4(addr.Address.lpSockaddr).filter(|ip| !ip.is_unspecified()));
             }
             res.push(Adapter {
                 name: unsafe { sys::from_ptr(a.FriendlyName) },
@@ -445,6 +494,10 @@ fn adapters() -> Vec<Adapter> {
                 loopback: a.IfType == IF_TYPE_SOFTWARE_LOOPBACK,
                 ipv6,
                 gateway,
+                ipv4,
+                dns,
+                metric: a.Ipv4Metric,
+                kind: a.IfType,
             });
         }
         return res;
@@ -477,7 +530,7 @@ pub fn looks_like_tunnel(text: &str) -> bool {
 /// Включённый VPN или прокси в режиме TUN (FlClashX, Happ, Clash, sing-box, WireGuard…): весь трафик идёт через него,
 /// и проверки показывают, что работает любая стратегия.
 pub fn tunnel_vpn() -> Option<String> {
-    let found = adapters().into_iter().find(|a| !a.loopback && looks_like_tunnel(&format!("{} {}", a.description, a.name)));
+    let found = adapters().into_iter().find(|a| !a.loopback && a.is_tunnel());
     found.map(|a| a.description).or_else(|| Some(format!("{}{})", t("подставные адреса (", "fake addresses ("), fake_ip()?)))
 }
 
@@ -490,7 +543,7 @@ pub fn fake_ip() -> Option<String> {
     })
 }
 
-fn is_fake(ip: Ipv4Addr) -> bool {
+pub(super) fn is_fake(ip: Ipv4Addr) -> bool {
     matches!(ip.octets(), [198, 18 | 19, ..])
 }
 
@@ -598,8 +651,8 @@ fn ipv6_check() -> Option<Item> {
 }
 
 /// QUIC (UDP 443) — по нему YouTube отдаёт видео.
-fn quic_check(host: &str) -> Item {
-    if quic_probe(host, Duration::from_secs(3)).is_some() {
+fn quic_check(host: &str, way: &Way) -> Item {
+    if quic_probe(host, Duration::from_secs(3), way).is_some() {
         ok(t("QUIC (UDP) до YouTube проходит", "QUIC (UDP) to YouTube works"))
     } else {
         warn(
@@ -614,16 +667,20 @@ fn quic_check(host: &str) -> Item {
 
 /// Отправляет пакет с выдуманной версией QUIC: по правилам протокола сервер обязан ответить списком версий.
 /// Ответ — время в мс; None — UDP не проходит.
-pub fn quic_probe(host: &str, limit: Duration) -> Option<u32> {
+pub fn quic_probe(host: &str, limit: Duration, way: &Way) -> Option<u32> {
     use std::hash::{BuildHasher, RandomState};
-    let ip = *ipv4_of(host)?.first()?;
+    let (from, ips) = match way {
+        Some(d) => (d.ip(), d.lookup(host).ok()?),
+        None => (Ipv4Addr::UNSPECIFIED, ipv4_of(host)?),
+    };
+    let ip = *ips.first()?;
     let id = RandomState::new();
     let mut pkt = [0u8; 1200]; // Initial-пакеты QUIC не короче 1200 байт
     pkt[..6].copy_from_slice(&[0xC0, 0x1A, 0x2A, 0x3A, 0x4A, 8]); // длинный заголовок, версия, которой нет, длина номера
     pkt[6..14].copy_from_slice(&id.hash_one(0).to_ne_bytes());
     pkt[14] = 8;
     pkt[15..23].copy_from_slice(&id.hash_one(1).to_ne_bytes());
-    let udp = UdpSocket::bind("0.0.0.0:0").ok()?;
+    let udp = UdpSocket::bind((from, 0)).ok()?;
     udp.set_read_timeout(Some(limit)).ok()?;
     udp.connect((ip, 443)).ok()?;
     let start = Instant::now();
@@ -635,8 +692,13 @@ pub fn quic_probe(host: &str, limit: Duration) -> Option<u32> {
 }
 
 /// Подменяет ли DNS провайдера адреса YouTube: сравнить ответ системного DNS с ответом Cloudflare (DNS через HTTPS).
-fn dns_check() -> Option<Item> {
-    let system = ipv4_of("www.youtube.com");
+fn dns_check(way: &Way) -> Option<Item> {
+    const HOST: &str = "www.youtube.com";
+    let system = match way {
+        // VPN может закрывать DNS сетевой карты: тогда судить не о чем
+        Some(d) => Some(d.card_dns(HOST)?),
+        None => ipv4_of(HOST),
+    };
     let need_doh = system.as_ref().is_some_and(|ips| !ips.iter().any(is_google));
     let doh = if need_doh { doh_youtube() } else { Vec::new() };
     Some(dns_item(system, &doh))

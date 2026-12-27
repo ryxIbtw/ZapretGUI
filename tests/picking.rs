@@ -77,7 +77,7 @@ fn start(name: &str) -> Effect {
 fn apply_and_cancel() {
     let mut f = Fake::new("apply", "Strategy=general", true);
     let all: Vec<String> = f.c.strategies.clone();
-    assert_eq!(f.begin(), [Effect::Pick { list: all, mode: Mode::Standard, flowseal: false, prev: "general".into() }]);
+    assert_eq!(f.begin(), [Effect::Pick { list: all, mode: Mode::Standard, flowseal: false, past: false, prev: "general".into() }]);
     assert!(f.c.is_picking() && f.c.setup().is_none());
     f.c.pick_event(Event::Testing(2, "general (ALT2)".into()));
     assert_eq!((f.c.headline().title.as_str(), f.c.pick_progress()), ("Подбор: 3 / 4", Some(0.5)));
@@ -185,10 +185,23 @@ fn nothing_works() {
     f.c.press_step(f.now, 2);
     assert!(f.c.dialog().is_some() && f.c.steps().is_some());
     f.c.answer(f.now, 0);
+    // файлы уже вернули — ответ прямо в шаге
+    for n in f.c.z.missing_for("general") {
+        fs::create_dir_all(f.dir.join(&n).parent().unwrap()).unwrap();
+        fs::write(f.dir.join(n), "x").unwrap();
+    }
+    f.c.press_step(f.now, 2);
+    let s = &f.c.steps().unwrap()[2];
+    assert!(f.c.dialog().is_none() && s.text.contains("на месте") && s.button.is_empty(), "{}", s.text);
     let i = all.iter().position(|(t, _)| t.contains("новая версия")).unwrap();
     f.c.effects();
     f.c.press_step(f.now, i);
     assert!(f.c.effects().contains(&Effect::FindRelease(Target::Zapret, false)));
+    assert!(f.c.steps().unwrap()[i].text.contains("Проверяю") && f.c.steps().unwrap()[i].button.is_empty());
+    // GitHub не ответил: ошибка видна в шаге, и её можно повторить
+    f.c.release_found(Target::Zapret, false, Err("нет сети".into()));
+    assert!(f.c.steps().unwrap()[i].text.contains("нет сети") && f.c.steps().unwrap()[i].button == "Повторить");
+    f.c.press_step(f.now, i);
     f.c.release_found(Target::Zapret, false, Ok(zcore::update::Release { version: "0.0.1".into(), url: String::new(), sum: zcore::update::Sum::None }));
     assert!(f.c.steps().unwrap()[i].text.contains("последняя версия") && f.c.steps().unwrap()[i].button.is_empty());
     f.c.effects();
@@ -217,7 +230,7 @@ fn setup_window() {
     f.c.setup_mode(Mode::Dpi);
     assert_eq!(f.c.setup_count(), (2, 1));
     // VPN: можно сказать, что исключения настроены; при подмене адресов — нельзя
-    let vpn = |fake: Option<&str>| PickCheck { curl: true, tun: Some("Happ".into()), fake: fake.map(Into::into) };
+    let vpn = |fake: Option<&str>| PickCheck { curl: true, tun: Some("Happ".into()), fake: fake.map(Into::into), past: false };
     f.c.setup_checked(vpn(Some("www.youtube.com → 198.18.0.1")));
     assert!(!f.c.setup_warning().unwrap().1);
     f.c.setup_checked(vpn(None));
@@ -227,6 +240,14 @@ fn setup_window() {
     f.c.effects();
     f.c.start_pick();
     assert!(matches!(&f.c.effects()[0], Effect::Pick { list, mode: Mode::Dpi, .. } if list.len() == 2));
+    // проверки пойдут мимо VPN: предупреждать не о чем, подбор свой, а не окно Flowseal
+    let mut f = Fake::new("pastvpn", "", false);
+    f.c.open_setup(f.now);
+    f.c.setup_checked(PickCheck { past: true, ..vpn(Some("a → 198.18.0.1")) });
+    assert!(f.c.setup_warning().is_none() && f.c.setup_past());
+    f.c.effects();
+    f.c.start_pick();
+    assert!(matches!(&f.c.effects()[0], Effect::Pick { flowseal: false, past: true, .. }));
     // без curl режима DPI нет; ничего не отмечено — не начинается
     let mut f = Fake::new("nocurl", "", false);
     f.c.open_setup(f.now);
@@ -300,7 +321,7 @@ fn flowseal_best_goes_first() {
     let f = Fake::new("best", "", false);
     let report = f.dir.join("r.txt");
     fs::write(&report, "Best strategy: general (ALT2).bat\r\n").unwrap();
-    let out = Outcome { results: vec![res("general", 36), res("general (ALT2)", 36)], report: Some(report.clone()), error: None };
+    let out = Outcome { results: vec![res("general", 36), res("general (ALT2)", 36)], report: Some(report.clone()), ..Default::default() };
     let p = conclude(&Zapret::new(&f.dir), out, "general");
     assert_eq!((p.ranked[0].name.as_str(), p.report), ("general (ALT2)", Some(report)));
 }

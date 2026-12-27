@@ -3,7 +3,7 @@ use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
-use windows_sys::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, HWND, INVALID_HANDLE_VALUE, LPARAM};
 use windows_sys::Win32::Globalization::{CP_OEMCP, MultiByteToWideChar};
 use windows_sys::Win32::System::Registry::*;
 use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
@@ -108,6 +108,11 @@ pub(crate) unsafe fn from_ptr(p: *const u16) -> String {
 
 /// Номера работающих процессов с такими именами файлов.
 pub fn processes(names: &[&str]) -> Vec<u32> {
+    all_processes().into_iter().filter(|(_, name)| names.iter().any(|p| name.eq_ignore_ascii_case(p))).map(|(pid, _)| pid).collect()
+}
+
+/// Номер и имя файла каждого процесса.
+fn all_processes() -> Vec<(u32, String)> {
     use windows_sys::Win32::System::Diagnostics::ToolHelp::*;
     let mut res = Vec::new();
     unsafe {
@@ -119,15 +124,47 @@ pub fn processes(names: &[&str]) -> Vec<u32> {
         e.dwSize = size_of::<PROCESSENTRY32W>() as u32;
         let mut more = Process32FirstW(snap, &mut e);
         while more != 0 {
-            let name = from_wide(&e.szExeFile);
-            if names.iter().any(|p| name.eq_ignore_ascii_case(p)) {
-                res.push(e.th32ProcessID);
-            }
+            res.push((e.th32ProcessID, from_wide(&e.szExeFile)));
             more = Process32NextW(snap, &mut e);
         }
         CloseHandle(snap);
     }
     res
+}
+
+/// Запущенные программы с окном: имя файла и заголовок окна, по алфавиту. Части самой Windows и ZapretGUI не нужны.
+pub fn window_programs() -> Vec<(String, String)> {
+    use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    const SKIP: [&str; 8] = [
+        "explorer.exe", "ApplicationFrameHost.exe", "TextInputHost.exe", "SystemSettings.exe",
+        "ShellExperienceHost.exe", "SearchHost.exe", "StartMenuExperienceHost.exe", "LockApp.exe",
+    ];
+    unsafe extern "system" fn each(w: HWND, out: LPARAM) -> i32 {
+        unsafe {
+            let mut cloaked = 0u32;
+            DwmGetWindowAttribute(w, DWMWA_CLOAKED as u32, (&raw mut cloaked).cast(), 4);
+            let tool = GetWindowLongW(w, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW != 0;
+            if IsWindowVisible(w) != 0 && cloaked == 0 && !tool && GetWindow(w, GW_OWNER).is_null() {
+                let mut title = [0u16; 200];
+                let n = GetWindowTextW(w, title.as_mut_ptr(), title.len() as i32);
+                let mut pid = 0;
+                GetWindowThreadProcessId(w, &mut pid);
+                if n > 0 && pid != std::process::id() {
+                    (*(out as *mut Vec<(u32, String)>)).push((pid, from_wide(&title)));
+                }
+            }
+        }
+        1
+    }
+    let mut windows: Vec<(u32, String)> = Vec::new();
+    unsafe { EnumWindows(Some(each), &raw mut windows as LPARAM) };
+    let names: std::collections::HashMap<u32, String> = all_processes().into_iter().collect();
+    let mut all: Vec<(String, String)> = windows.into_iter().filter_map(|(pid, title)| Some((names.get(&pid)?.clone(), title))).collect();
+    all.retain(|(name, _)| !name.eq_ignore_ascii_case("ZapretGUI.exe") && !SKIP.iter().any(|s| s.eq_ignore_ascii_case(name)));
+    all.sort_by_key(|(name, _)| name.to_lowercase());
+    all.dedup_by(|a, b| a.0.eq_ignore_ascii_case(&b.0));
+    all
 }
 
 pub(crate) fn kill(pid: u32) {
@@ -358,6 +395,18 @@ pub fn high_contrast() -> bool {
         h.cbSize = size_of::<HIGHCONTRASTW>() as u32;
         SystemParametersInfoW(SPI_GETHIGHCONTRAST, h.cbSize, (&raw mut h).cast(), 0) != 0 && h.dwFlags & HCF_HIGHCONTRASTON != 0
     }
+}
+
+/// «Размер текста» из специальных возможностей Windows, в процентах: от 100 до 225.
+pub fn text_scale() -> u32 {
+    reg_number(HKEY_CURRENT_USER, r"Software\Microsoft\Accessibility", "TextScaleFactor").map_or(100, |n| n.clamp(100, 225) as u32)
+}
+
+/// Включены ли в Windows «Эффекты анимации».
+pub fn animations() -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW};
+    let mut on = 1i32;
+    unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&raw mut on).cast(), 0) == 0 || on != 0 }
 }
 
 /// SHA-256 файла большими буквами, как его показывает certutil.

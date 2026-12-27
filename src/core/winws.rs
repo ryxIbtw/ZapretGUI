@@ -115,14 +115,21 @@ fn run(exe: &Path, mut c: Command) -> Result<Child, String> {
     })
 }
 
-/// Запускает процесс и убеждается, что он не закрылся сразу.
+/// Запускает процесс и убеждается, что он не закрылся сразу. Закрылся без причины — запускает ещё раз.
 pub fn spawn(exe: &Path, args: &str) -> Result<u32, String> {
-    let mut p = run(exe, command(exe, args))?;
-    match sys::wait(&mut p, Duration::from_millis(1200)) {
-        None => Ok(p.id()),
-        // второй запуск уже с чтением вывода — чтобы узнать причину (обычный вывод не читает: winws работает долго)
-        Some(code) => Err(trial(exe, args).err().unwrap_or_else(|| explain(code, ""))),
+    for _ in 0..2 {
+        let mut p = run(exe, command(exe, args))?;
+        if sys::wait(&mut p, Duration::from_millis(1200)).is_none() {
+            return Ok(p.id());
+        }
+        // пробный запуск читает вывод — чтобы узнать причину (обычный не читает: winws работает долго)
+        trial(exe, args)?;
     }
+    Err(t(
+        "winws то запускается, то сразу закрывается. Включите обход ещё раз чуть позже; если не поможет — перезагрузите компьютер.",
+        "winws sometimes starts and sometimes closes at once. Turn the bypass on again a bit later; if that doesn't help, restart the computer.",
+    )
+    .into())
 }
 
 /// Пробный запуск не дольше трёх секунд. Ошибка — понятная причина, Ok — в этот раз процесс запустился (и уже закрыт).
@@ -362,24 +369,40 @@ fn install_service(strategy: &str, exe: &Path, launch: &Launch) -> Result<(), St
     unsafe { ChangeServiceConfig2W(s.0, SERVICE_CONFIG_DESCRIPTION, (&raw const info).cast()) };
     let _ = reg_set(HKEY_LOCAL_MACHINE, SERVICE_KEY, STRATEGY_VALUE, strategy);
 
-    unsafe { StartServiceW(s.0, 0, null()) };
-    s.wait_state(SERVICE_RUNNING);
-    std::thread::sleep(Duration::from_millis(800)); // winws может запуститься и сразу закрыться
-    let state = s.state();
-    if state == SERVICE_RUNNING {
-        return Ok(());
+    service_up(|| run_service(&s), || trial(exe, &launch.args))
+}
+
+/// Запускает службу и ждёт, чем это кончится. Ответ — её состояние.
+fn run_service(s: &Svc) -> u32 {
+    // Windows отказалась запускать — ждать нечего
+    if unsafe { StartServiceW(s.0, 0, null()) } == 0 && unsafe { GetLastError() } != ERROR_SERVICE_ALREADY_RUNNING {
+        return s.state();
     }
-    // сама служба причину не называет — её скажет winws, запущенный обычной программой
-    let why = if state != SERVICE_STOPPED {
-        t("Попробуйте другую стратегию или диагностику.", "Try another strategy or run diagnostics.").into()
-    } else if let Err(why) = trial(exe, &launch.args) {
-        why
-    } else {
-        t(
+    let start = Instant::now();
+    while s.state() == SERVICE_START_PENDING && start.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    std::thread::sleep(Duration::from_millis(800)); // winws может запуститься и сразу закрыться
+    s.state()
+}
+
+/// Включает службу. Не запустилась — причину скажет trial: winws, запущенный обычной программой. Он работает — служба
+/// запускается ещё раз.
+pub fn service_up(mut run: impl FnMut() -> u32, trial: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    let failed = |why: &str| Err(format!("{} {why}", t("Служба zapret не запустилась.", "The zapret service did not start.")));
+    let mut state = run();
+    if state == SERVICE_STOPPED {
+        if let Err(why) = trial() {
+            return failed(&why);
+        }
+        state = run();
+    }
+    match state {
+        SERVICE_RUNNING => Ok(()),
+        SERVICE_STOPPED => failed(t(
             "Без службы winws запускается, поэтому дело не в стратегии. Включите обход ещё раз; если не поможет — выключите «Обход с Windows».",
             "winws does start without the service, so the strategy is not to blame. Turn the bypass on again; if that doesn't help, turn “Bypass with Windows” off.",
-        )
-        .into()
-    };
-    Err(format!("{} {why}", t("Служба zapret не запустилась.", "The zapret service did not start.")))
+        )),
+        _ => failed(t("Попробуйте другую стратегию или диагностику.", "Try another strategy or run diagnostics.")),
+    }
 }

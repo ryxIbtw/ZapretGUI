@@ -161,9 +161,9 @@ pub fn shortcuts(exe: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Убирает то, что создал `shortcuts`.
-pub fn remove_shortcuts(exe: &Path) -> Result<(), String> {
-    shortcut_places().into_iter().flatten().try_for_each(|lnk| remove_shortcut(&lnk, exe).map(drop))
+/// Убирает то, что создал `shortcuts`. Ответ — что убрать не удалось.
+pub fn remove_shortcuts(exe: &Path) -> Vec<String> {
+    shortcut_places().into_iter().flatten().filter_map(|lnk| remove_shortcut(&lnk, exe).err()).collect()
 }
 
 /// Удаляет ярлык, только если он ведёт на эту программу: другой с тем же названием — чужой. true — удалён.

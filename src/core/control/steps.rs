@@ -83,7 +83,7 @@ impl Control {
 
     /// Нажата кнопка шага. Файлы и обновление показываются поверх, поэтому шаги остаются.
     pub fn press_step(&mut self, now: Dt, i: usize) {
-        let Some(act) = self.steps.as_ref().and_then(|s| s.get(i)).map(|s| s.act) else { return };
+        let Some(act) = self.steps.as_ref().and_then(|s| s.get(i)).filter(|s| !s.button.is_empty()).map(|s| s.act) else { return };
         if self.busy() {
             return;
         }
@@ -94,7 +94,11 @@ impl Control {
                 self.steps = None;
                 self.out.push(Effect::ShowDiagnostics);
             }
-            Act::Files => self.verify_files(),
+            Act::Files => {
+                if let Some(text) = self.verify_files() {
+                    self.files_step(text);
+                }
+            }
             Act::Update => self.find_release(Target::Zapret, false),
         }
     }
@@ -110,10 +114,18 @@ impl Control {
         self.steps = None;
     }
 
-    /// Новой версии zapret нет: сказать это в самом шаге — строку внизу окна под шагами плохо видно.
-    pub(super) fn no_new_zapret(&mut self, text: &str) {
-        for s in self.steps.iter_mut().flatten().filter(|s| s.act == Act::Update) {
-            (s.text, s.button, s.act) = (text.into(), "", Act::Nothing);
+    /// Ответ на нажатую кнопку — в самом шаге: строку внизу окна под шагами плохо видно. Пустая кнопка — делать больше нечего.
+    fn answer_step(&mut self, act: Act, text: String, button: &'static str) {
+        if let Some(s) = self.steps.iter_mut().flatten().find(|s| s.act == act) {
+            (s.text, s.button) = (text, button);
         }
+    }
+
+    pub(super) fn files_step(&mut self, text: String) {
+        self.answer_step(Act::Files, text, "");
+    }
+
+    pub(super) fn update_step(&mut self, text: String, button: &'static str) {
+        self.answer_step(Act::Update, text, button);
     }
 }

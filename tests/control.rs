@@ -254,6 +254,9 @@ fn lost_files_are_named_and_returned() {
     f.c.answer(f.now, 2);
     assert_eq!(f.drain(), [Effect::Job(Job::Restore(false))]);
     let off = f.seen.clone();
+    let google = f.dir.join(r"lists\list-google.txt");
+    fs::write(&dll, "x").unwrap();
+    fs::write(&google, "x").unwrap();
     f.c.job_done(f.now, JobDone::default(), &off);
     assert!(f.drain().contains(&start("general")), "файлы вернулись — обход включается");
     f.up(7);
@@ -261,10 +264,14 @@ fn lost_files_are_named_and_returned() {
     // проверка файлов из настроек обход сама не включает
     f.c.toggle();
     f.down();
+    fs::remove_file(&google).unwrap();
     f.c.press_setting(Setting::Verify);
+    assert!(f.c.dialog().unwrap().text.contains("list-google.txt"), "смотрит и файлы выбранной стратегии");
     f.c.answer(f.now, 2);
+    fs::write(&google, "x").unwrap();
     f.c.job_done(f.now, JobDone::default(), &off);
     assert!(!f.drain().contains(&start("general")));
+    fs::remove_file(&google).unwrap();
 
     // окна нет: уведомление, а вопрос ждёт, пока его откроют
     f.c.window_closed();
@@ -336,8 +343,13 @@ fn autostart_is_offered_once() {
     f.c.answer(f.now, 1);
     assert!(f.drain().contains(&Effect::Start("general".into(), true)) && f.c.tile_on(Tile::Autostart));
 
-    // ещё не заработал — рано; человек уже решил сам — незачем
-    assert!(ask("auto3", "", NO_YT).c.dialog().is_none());
+    // ещё не заработал — рано; заработал со второй проверки — пора
+    let mut f = ask("auto3", "", NO_YT);
+    assert!(f.c.dialog().is_none());
+    f.pass(61);
+    f.sites(GOOD);
+    assert_eq!(f.c.dialog().unwrap().title, "Обход с Windows");
+    // человек уже решил сам — незачем
     assert!(ask("auto4", "Autostart=0", GOOD).c.dialog().is_none());
     assert!(ask("auto5", "AutoApps=game.exe", GOOD).c.dialog().is_none());
     // окна нет — спросит в другой раз
@@ -482,6 +494,33 @@ fn vpn_results_are_not_about_bypass() {
     f.sites(GOOD);
     assert!(f.c.top_banner().is_none());
     assert_eq!(f.journal().matches("Проверки снова идут напрямую").count(), 1);
+}
+
+#[test]
+fn checks_past_vpn_count() {
+    let mut f = Fake::new("past", "", Seen::default());
+    let past = |ms: [Option<u32>; 6]| Sites { ms: ms.to_vec(), net: true, past: true, ..Default::default() };
+    f.run(GOOD);
+    f.pass(61);
+    f.answer(past(GOOD));
+    let head = f.c.headline();
+    assert!(head.sub.ends_with(" · проверено мимо VPN") && f.c.top_banner().is_none(), "{}", head.sub);
+    assert!(f.c.tray_tip().contains("работает"), "{}", f.c.tray_tip());
+    // такой проверке можно верить: о сбое программа скажет, а в журнале про VPN одна строка
+    for _ in 0..3 {
+        f.pass(61);
+        f.answer(past(NO_YT));
+    }
+    assert_ne!(f.c.headline().title, "Обход включён");
+    assert_eq!((f.journal().matches("сайты проверяются мимо него").count(), f.journal().matches("Проверки идут через VPN").count()), (1, 0));
+    f.pass(61);
+    f.sites(GOOD);
+    assert!(!f.c.headline().sub.contains("VPN"));
+    // выключатель в настройках
+    assert!(f.c.checks_past_vpn());
+    f.c.press_setting(Setting::PastVpn);
+    assert!(!f.c.checks_past_vpn());
+    f.c.press_setting(Setting::PastVpn);
 }
 
 #[test]

@@ -52,15 +52,52 @@ pub fn set_theme(t: &Theme, c: &Colors) {
     t.set_danger(rgb(c.danger));
 }
 
+/// Масштаб программы вместе с размером текста, выбранным в Windows.
+pub fn full_scale(percent: u32) -> u32 {
+    let text = if cfg!(feature = "demo") { std::env::var("ZG_TEXT").ok().and_then(|v| v.parse().ok()) } else { None };
+    percent * text.unwrap_or_else(sys::text_scale) / 100
+}
+
+/// Больше этого не поставить: самое маленькое окно перестанет помещаться на экране.
+fn fits(h: isize, simple: bool) -> f32 {
+    use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow};
+    let (area, _) = work_area(unsafe { MonitorFromWindow(h as _, MONITOR_DEFAULTTONEAREST) });
+    let (w, t) = if simple { (440.0, 560.0) } else { (760.0, 580.0) };
+    ((area.right - area.left) as f32 / w).min((area.bottom - area.top) as f32 / t)
+}
+
+/// Tab в открытом окне: к следующей кнопке или полю этого окна, а после последней — снова к первой.
+/// Окно — самая внешняя область, которая ловит клавиши: содержимое Modal лежит внутри неё.
+pub fn tab(w: &slint::Window, back: bool) {
+    use i_slint_core::item_tree::{ItemRc, ParentItemTraversalMode::StopAtPopups};
+    use i_slint_core::items::{FocusReason, FocusScope, TextInput};
+    let w = i_slint_core::window::WindowInner::from_pub(w);
+    let Some(now) = w.focus_item.borrow().upgrade() else { return };
+    let up = |i: &ItemRc| std::iter::successors(Some(i.clone()), |i| i.parent_item(StopAtPopups));
+    let Some(modal) = up(&now).filter(|i| i.downcast::<FocusScope>().is_some()).last() else { return };
+    let stops = |i: &ItemRc| {
+        let button = i.downcast::<FocusScope>().is_some_and(|f| f.as_pin_ref().enabled() && f.as_pin_ref().focus_on_tab_navigation());
+        button || i.downcast::<TextInput>().is_some_and(|t| t.as_pin_ref().enabled())
+    };
+    let inside = std::iter::successors(Some(modal.next_focus_item()), |i| Some(i.next_focus_item())).take_while(|i| *i != modal && up(i).any(|p| p == modal));
+    let all: Vec<ItemRc> = inside.filter(stops).collect();
+    let (at, n) = (all.iter().position(|i| *i == now), all.len());
+    let to = if back { at.map_or(n.wrapping_sub(1), |a| (a + n - 1) % n) } else { at.map_or(0, |a| (a + 1) % n) };
+    if let Some(i) = all.get(to) {
+        w.set_focus_item(i, true, FocusReason::TabNavigation);
+    }
+}
+
 /// Масштаб поверх масштаба экрана. На другом экране Windows ставит свой — тогда он применяется заново.
-pub fn set_scale(w: &slint::Window, percent: u32) {
+pub fn set_scale(w: &slint::Window, percent: u32, simple: Option<bool>) {
     use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
     let h = tray::window_handle();
     let dpi = if h == 0 { 0 } else { unsafe { GetDpiForWindow(h as _) } };
     if dpi == 0 {
         return; // окно ещё не показано
     }
-    let scale = dpi as f32 / 96.0 * percent as f32 / 100.0;
+    let scale = dpi as f32 / 96.0 * full_scale(percent) as f32 / 100.0;
+    let scale = simple.map_or(scale, |s| scale.min(fits(h, s).max(dpi as f32 / 96.0 * 0.75)));
     if (w.scale_factor() - scale).abs() > 0.01 {
         let size = w.size();
         w.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: scale });
@@ -117,7 +154,7 @@ fn system_scale() -> f32 {
 }
 
 fn percent(prefs: &Prefs) -> f32 {
-    prefs.get_or("Scale", "100").parse::<f32>().unwrap_or(100.0).clamp(75.0, 125.0)
+    full_scale(prefs.get_or("Scale", "100").parse().unwrap_or(100).clamp(75, 150)) as f32
 }
 
 pub fn save_size(ui: &MainWindow, prefs: &mut Prefs) {

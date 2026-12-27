@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use zcore::folder_acl;
-use zcore::winws::{explain, parse_timestamps, spawn, trial};
+use zcore::winws::{explain, parse_timestamps, service_up, spawn, trial};
 use zcore::zapret::*;
 
 struct Tmp(PathBuf);
@@ -209,6 +209,39 @@ fn process_start() {
     assert!(e.contains("код 3") && e.contains("параметр"), "{e}");
     assert!(trial(&sys.join("no-such.exe"), "").unwrap_err().contains("no-such.exe"), "не запустился — не говорить, что запускается");
     assert_eq!(trial(&sys.join("ping.exe"), "-n 9 127.0.0.1"), Ok(()));
+}
+
+/// Закрылся без причины — программа запускает его ещё раз и стратегию не винит.
+#[test]
+fn second_try() {
+    let t = Tmp::new("second");
+    let cmd = Path::new(r"C:\Windows\System32\cmd.exe");
+    let [a, b, c] = ["a", "b", "c"].map(|n| t.0.join(n).display().to_string());
+    // первый запуск закрывается, следующие работают
+    assert!(spawn(cmd, &format!("/c \"if exist {a} (ping -n 5 127.0.0.1) else (echo 1>{a}& exit 3)\"")).unwrap() > 0);
+    // обычный запуск оба раза закрывается, а пробный работает
+    fs::remove_file(&a).unwrap();
+    let ping = "ping -n 5 127.0.0.1";
+    let e = spawn(cmd, &format!("/c \"if exist {c} ({ping}) else if exist {b} (echo 1>{c}& exit 3) else if exist {a} (echo 1>{b}& {ping}) else (echo 1>{a}& exit 3)\"")).unwrap_err();
+    assert!(e.contains("то запускается") && !e.contains("другую стратегию"), "{e}");
+}
+
+/// Служба: сама она здесь не создаётся, проверяется только порядок действий.
+#[test]
+fn service_second_try() {
+    const STOPPED: u32 = 1;
+    const RUNNING: u32 = 4;
+    let up = |states: &[u32], trial: Result<(), String>| {
+        let (mut left, mut tried) = (states.iter(), 0);
+        let r = service_up(|| *left.next().unwrap(), || { tried += 1; trial });
+        (r, tried, left.len())
+    };
+    assert_eq!(up(&[RUNNING], Ok(())), (Ok(()), 0, 0));
+    assert_eq!(up(&[STOPPED, RUNNING], Ok(())), (Ok(()), 1, 0));
+    let (r, _, left) = up(&[STOPPED, RUNNING], Err("причина".into()));
+    assert!(r.unwrap_err().ends_with("причина") && left == 1, "причина известна — второй раз незачем");
+    assert!(up(&[STOPPED, STOPPED], Ok(())).0.unwrap_err().contains("дело не в стратегии"));
+    assert!(up(&[2], Ok(())).0.unwrap_err().contains("другую стратегию"));
 }
 
 #[test]

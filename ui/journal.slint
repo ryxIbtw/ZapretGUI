@@ -1,5 +1,5 @@
 import { Theme, Label, L } from "theme.slint";
-import { Pill, TextField } from "widgets.slint";
+import { Pill, TextField, Sheet } from "widgets.slint";
 import { Home } from "home.slint";
 
 export struct JournalRow { time: string, text: string, tone: int }
@@ -18,7 +18,7 @@ export global Log {
     callback copy();
 }
 
-export component JournalPage inherits Rectangle {
+export component JournalPage inherits Sheet {
     VerticalLayout {
         padding: 28px; padding-bottom: 0; spacing: 10px;
         HorizontalLayout {

@@ -1,5 +1,6 @@
 //! Поведение программы: включение и выключение, сторож, проверки сайтов, автовосстановление, пауза, предупреждения.
 //! Сам модуль ничего не запускает: он отвечает, что сделать (`Effect`), а делает это `app::engine`.
+use super::direct;
 use super::dt::Dt;
 use super::journal::{Journal, SteadyValue};
 use super::lang::t;
@@ -8,6 +9,7 @@ use super::prefs::Prefs;
 use super::recovery::{MAX_TRIES, RestartGuard, WatchStep};
 use super::stats::{Rec, Service, StatsFile, View};
 use super::zapret::{GameMode, Ipset, WS_DEFAULT, Zapret};
+use crate::tf;
 use super::flow_test::Mode;
 use super::task::Task;
 use std::collections::BTreeMap;
@@ -17,6 +19,7 @@ use std::sync::Arc;
 mod comfort;
 mod editor;
 mod find;
+mod game;
 mod picking;
 mod settings;
 mod steps;
@@ -68,7 +71,8 @@ pub enum Effect {
     /// Узнать, что мешает подбору. Ответ — `setup_checked`.
     CheckPick,
     /// Подобрать стратегию: события — `pick_event`, конец — `picked`.
-    Pick { list: Vec<String>, mode: Mode, flowseal: bool, prev: String },
+    /// past — проверять мимо VPN.
+    Pick { list: Vec<String>, mode: Mode, flowseal: bool, past: bool, prev: String },
     CancelPick,
     /// Подбор по расписанию: узнать, что ему мешает. Ответ — `scheduled_checked`.
     CheckScheduled,
@@ -132,6 +136,8 @@ pub struct Sites {
     pub net: bool,
     /// VPN выдаёт подставные адреса: проверка шла через него.
     pub fake: Option<String>,
+    /// VPN включён, но проверка прошла мимо него.
+    pub past: bool,
     /// Свои сервисы в том же порядке, что `own_services`.
     pub own: Vec<Option<u32>>,
 }
@@ -175,8 +181,9 @@ pub struct Banner {
 // чем меньше число, тем важнее
 const SYSTEM: u8 = 1;
 const SITES: u8 = 2;
-const VPN: u8 = 3;
-const UPDATE: u8 = 4;
+const LOST: u8 = 3;
+const VPN: u8 = 4;
+const UPDATE: u8 = 5;
 
 /// Что показать крупно на главной.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -222,6 +229,8 @@ impl Tile {
 }
 
 pub struct Control {
+    /// В настройках открыто «Дополнительно».
+    pub more: bool,
     pub prefs: Prefs,
     pub journal: Journal,
     pub stats: StatsFile,
@@ -244,7 +253,11 @@ pub struct Control {
     last: Option<(Dt, Sites, [String; YOUTUBE + DISCORD])>,
     sig: SteadyValue,
     vpn: Option<String>,
+    /// Последняя проверка прошла мимо включённого VPN.
+    past: bool,
     just_started: bool,
+    /// Обход включили, но он ещё ни разу не заработал: потом спросить про «Обход с Windows».
+    offer_due: bool,
     notified: bool,
     bad_streak: u32,
     tried: Vec<String>,
@@ -255,6 +268,10 @@ pub struct Control {
     by_program: bool,
     weekly_at: Option<Dt>,
     banners: BTreeMap<u8, Banner>,
+    /// Выбранная стратегия, которой больше нет в папке zapret.
+    lost: Option<String>,
+    /// Идёт проверка «Игра сломалась».
+    help: Option<game::GameHelp>,
     /// Растёт с каждой записью в журнал.
     pub journal_len: u32,
     /// Растёт, когда поменяли избранное или заметку.
@@ -290,24 +307,28 @@ impl Control {
         let strategies = z.strategies();
         let from_service = seen.service_strategy.clone().filter(|s| seen.service && strategies.contains(s));
         let mut selected = from_service.unwrap_or_else(|| prefs.get_or("Strategy", ""));
+        let mut lost = None;
         if !strategies.contains(&selected) {
-            selected = strategies.iter().find(|s| *s == "general").or(strategies.first()).cloned().unwrap_or_default();
+            let other = strategies.iter().find(|s| *s == "general").or(strategies.first()).cloned().unwrap_or_default();
+            lost = Some(std::mem::replace(&mut selected, other)).filter(|s| !s.is_empty() && !strategies.is_empty());
         }
         let mut c = Control {
+            more: false,
             autostart: seen.service || prefs.flag("Autostart", false),
             journal: Journal { path: dir.join("events.log") },
             stats: StatsFile::new(dir.join("stats.tsv")),
             prefs, z, strategies, selected,
             op: None, running: false, service: false, active: None, guard: RestartGuard::default(),
-            checking: false, epoch: 0, check_epoch: 0, last_epoch: 0, check_at: None, last: None, sig: SteadyValue::default(), vpn: None,
-            just_started: false, notified: false, bad_streak: 0, tried: Vec::new(), gave_up: None, own_bad: BTreeMap::new(),
-            pause: None, program_seen: false, by_program: false, weekly_at: None, banners: BTreeMap::new(), journal_len: 0, pages_rev: 0,
+            checking: false, epoch: 0, check_epoch: 0, last_epoch: 0, check_at: None, last: None, sig: SteadyValue::default(), vpn: None, past: false,
+            just_started: false, offer_due: false, notified: false, bad_streak: 0, tried: Vec::new(), gave_up: None, own_bad: BTreeMap::new(),
+            pause: None, program_seen: false, by_program: false, weekly_at: None, banners: BTreeMap::new(), lost, help: None, journal_len: 0, pages_rev: 0,
             setup: None, results: None, unseen_pick: false, steps: None,
             editor: None, prompt: None, site_check: None, fetching: false, ipset_at: None,
             gui_start: false, scheduled: false, task_busy: false,
             window: false, app_dir: std::env::current_exe().ok().and_then(|p| Some(p.parent()?.into())).unwrap_or_default(),
             net: None, upkeep: Upkeep::default(), out: Vec::new(),
         };
+        direct::set_on(c.checks_past_vpn());
         c.refresh(seen);
         c.guard.expected = c.running;
         c
@@ -328,6 +349,8 @@ impl Control {
             ));
             self.banner(SYSTEM, t("Служба zapret остановлена", "The zapret service is stopped"), Some(BannerAction::StartService), Tone::Warn);
         }
+        self.tell_lost(false);
+        self.help_leftover();
         self.check_now();
     }
 
@@ -346,6 +369,10 @@ impl Control {
     }
 
     fn save(&mut self, name: &str, value: &str) {
+        if name == "Strategy" {
+            self.lost = None; // выбрана другая
+            self.banners.remove(&LOST);
+        }
         if let Err(e) = self.prefs.set(name, value) {
             self.out.push(Effect::Say(format!("{}{e}", t("Настройка не сохранилась: ", "The setting was not saved: ")), true));
         }
@@ -377,6 +404,10 @@ impl Control {
     }
     pub fn watchdog(&self) -> bool {
         self.prefs.flag("Watchdog", true)
+    }
+    /// Проверять сайты мимо VPN, если он включён.
+    pub fn checks_past_vpn(&self) -> bool {
+        self.prefs.flag("CheckPastVpn", true)
     }
     pub fn close_to_tray(&self) -> bool {
         self.prefs.flag("CloseToTray", true)
@@ -518,7 +549,7 @@ impl Control {
     /// Программа из списка запустилась — включить обход, все закрылись — выключить, если включали сами.
     /// Важен сам запуск: если человек выключил обход во время игры, включать его снова не нужно.
     fn follow_programs(&mut self, program: Option<&str>) {
-        if self.busy() || self.program_seen == program.is_some() {
+        if self.busy() || self.helping() || self.program_seen == program.is_some() {
             return;
         }
         self.program_seen = program.is_some();
@@ -606,6 +637,7 @@ impl Control {
     fn begin(&mut self, op: Op) {
         self.banners.remove(&SITES); // это было про прежнее включение
         self.guard.expected = false;
+        self.offer_due = false;
         self.epoch += 1;
         self.op = Some(op);
     }
@@ -645,6 +677,7 @@ impl Control {
     fn start_failed(&mut self, now: Dt, name: String, fail: OnFail, title: String, error: String) {
         match fail {
             OnFail::Show => {
+                self.help_failed();
                 if !self.lost_files(&name, !self.window) {
                     self.out.push(Effect::NotStarted(title, error));
                 }
@@ -683,6 +716,9 @@ impl Control {
     }
 
     fn select_with(&mut self, name: &str, fail: OnFail) {
+        if name == self.selected && self.lost.is_some() {
+            self.save("Strategy", name); // замену пропавшей одобрили
+        }
         if self.busy() || name == self.selected || !self.strategies.iter().any(|s| s == name) {
             return;
         }
@@ -755,7 +791,7 @@ impl Control {
             return;
         }
         let was_ok = self.sites_ok();
-        self.sync_vpn(s.fake.as_deref());
+        self.sync_vpn(s.fake.as_deref(), s.past);
         let ok = |r: &[Option<u32>]| r.iter().flatten().count() as i32;
         let (yt, dc) = s.ms.split_at(YOUTUBE.min(s.ms.len()));
         let own = self.own_services();
@@ -805,6 +841,7 @@ impl Control {
     /// Уведомления и автовосстановление после проверки.
     fn judge(&mut self, now: Dt, net: bool, vpn: bool) {
         let just_started = std::mem::take(&mut self.just_started);
+        self.offer_due |= just_started; // сайты могут открыться и не с первой проверки
         if vpn || !self.running || self.busy() {
             self.bad_streak = 0;
             if vpn {
@@ -830,7 +867,7 @@ impl Control {
             if !self.window {
                 self.steps = None; // заработало само, советы больше не нужны
             }
-            if just_started {
+            if std::mem::take(&mut self.offer_due) {
                 self.offer_autostart();
             }
             return;
@@ -883,7 +920,7 @@ impl Control {
     /// Первая попытка — после пяти неудачных проверок, каждая следующая — после двух.
     fn try_auto_fix(&mut self, now: Dt) {
         let resting = self.gave_up.is_some_and(|at| (0.0..3600.0).contains(&now.since(at)));
-        if !self.auto_fix() || self.service && !self.autostart || resting || self.bad_streak < if self.tried.is_empty() { 5 } else { 2 } {
+        if !self.auto_fix() || self.helping() || self.service && !self.autostart || resting || self.bad_streak < if self.tried.is_empty() { 5 } else { 2 } {
             return;
         }
         if self.tried.is_empty() {
@@ -943,18 +980,24 @@ impl Control {
     }
 
     /// Строка о VPN появляется, когда он включился, и убирается, когда выключился. В журнал — только при смене.
-    fn sync_vpn(&mut self, fake: Option<&str>) {
+    fn sync_vpn(&mut self, fake: Option<&str>, past: bool) {
         let known = self.prefs.flag("VpnFake", false);
+        let was = std::mem::replace(&mut self.past, past);
+        if past && (!was || known) {
+            self.log(t("Включён VPN: сайты проверяются мимо него", "A VPN is on: the sites are checked past it"));
+        }
         match fake {
             None => {
                 self.vpn = None;
                 self.banners.remove(&VPN);
                 if known {
                     self.save("VpnFake", "0");
-                    self.log(t(
-                        "Проверки снова идут напрямую (VPN с подменой адресов выключен)",
-                        "Checks go directly again (the fake-address VPN is off)",
-                    ));
+                    if !past {
+                        self.log(t(
+                            "Проверки снова идут напрямую (VPN с подменой адресов выключен)",
+                            "Checks go directly again (the fake-address VPN is off)",
+                        ));
+                    }
                 }
             }
             Some(_) if self.vpn.is_some() => {}
@@ -993,7 +1036,21 @@ impl Control {
     }
 
     pub fn close_banner(&mut self) {
-        self.banners.pop_first();
+        if self.banners.pop_first().is_some_and(|(k, _)| k == LOST) {
+            let name = self.lost.clone().unwrap_or_default();
+            self.save("LostStrategy", &name); // больше не напоминать
+        }
+    }
+
+    /// Стратегии нет: сказать, какой и что выбрано вместо неё.
+    fn tell_lost(&mut self, notify: bool) {
+        let Some(name) = self.lost.clone().filter(|n| self.prefs.get_or("LostStrategy", "") != *n) else { return };
+        let text = tf!("Стратегии «{name}» больше нет в папке zapret, сейчас выбрана «{}»", "The strategy “{name}” is no longer in the zapret folder, “{}” is selected now", self.selected);
+        self.log(&text);
+        if notify {
+            self.notify(Notice::Warning, t("Стратегия пропала", "The strategy is gone"), text.clone());
+        }
+        self.banner(LOST, text, Some(BannerAction::Pick), Tone::Warn);
     }
 
     pub fn banner_action(&mut self, now: Dt) {
@@ -1130,6 +1187,7 @@ impl Control {
         }
         let on = t("Обход включён", "Bypass is on");
         let tail = if self.service { t(" · служба", " · service") } else { "" };
+        let past = if self.past { t(" · проверено мимо VPN", " · checked past the VPN") } else { "" };
         let Some(sites) = self.fresh() else {
             return h(on, t("проверяю YouTube и Discord…", "checking YouTube and Discord…"), Tone::Accent);
         };
@@ -1148,13 +1206,13 @@ impl Control {
             );
         }
         if self.sites_ok() {
-            let sub = format!("{}{tail}", t("YouTube и Discord открываются", "YouTube and Discord open"));
+            let sub = format!("{}{tail}{past}", t("YouTube и Discord открываются", "YouTube and Discord open"));
             return h(t("Обход работает", "Bypass works"), &sub, Tone::Good);
         }
         let video = self.video_only();
         if let Some(ws) = self.ws_advice().filter(|_| video && !self.simple()) {
             // коротко: в мини-панели помещаются две строки
-            let sub = format!("{ws}{}", t(" или смените стратегию", " or switch the strategy"));
+            let sub = format!("{ws}{}{past}", t(" или смените стратегию", " or switch the strategy"));
             return h(VIDEO_DOWN.get(), &sub, Tone::Warn);
         }
         let bad = self.broken();
@@ -1178,7 +1236,7 @@ impl Control {
             t("смените стратегию стрелками или нажмите «Подобрать»", "switch the strategy with the arrows or press “Find”")
         };
         let title = if video { VIDEO_DOWN.get().into() } else { bad.join(t(" и ", " and ")) + what };
-        h(&title, advice, Tone::Warn)
+        h(&title, &format!("{advice}{past}"), Tone::Warn)
     }
 
     pub fn tray_state(&self) -> TrayState {

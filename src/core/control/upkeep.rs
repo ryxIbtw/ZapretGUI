@@ -33,6 +33,10 @@ pub struct JobDone {
     pub zapret: Updated,
     /// GitHub не дал контрольную сумму — нужно согласие.
     pub no_sum: bool,
+    /// Какие файлы есть в скачанном релизе zapret, строчными буквами.
+    pub release: Vec<String>,
+    /// Какие ярлыки «Удалить всё» убрать не смогло.
+    pub left: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,8 +57,10 @@ pub struct Dialog {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum About {
+pub(super) enum About {
     Info,
+    /// Помощник «Игра сломалась».
+    Game(super::game::Ask),
     /// Новые стратегии — предложить их проверить.
     News(Vec<String>),
     Update(Target, Release),
@@ -68,6 +74,8 @@ enum About {
     Portable(bool),
     Remove,
     RemoveSure,
+    /// Всё удалено, осталось закрыть программу.
+    Removed,
     Shortcuts,
     ClearStats,
     Autostart,
@@ -86,6 +94,8 @@ pub(super) struct Upkeep {
     pub(super) prev_app: Option<String>,
     /// Файлы пропали, и обход не включился: когда они вернутся, включить его.
     start_after: bool,
+    /// Пропавшие файлы, которых нет и в релизе: скачивать их снова незачем.
+    absent: Vec<String>,
 }
 
 fn no_sum_text() -> &'static str {
@@ -103,7 +113,7 @@ impl Control {
         if self.busy() { None } else { self.upkeep.dialogs.front() }
     }
 
-    fn ask_dialog(&mut self, title: &str, text: String, buttons: &[&'static str], about: About) {
+    pub(super) fn ask_dialog(&mut self, title: &str, text: String, buttons: &[&'static str], about: About) {
         let danger = matches!(about, About::Remove | About::RemoveSure | About::ClearStats);
         let d = Dialog { title: title.into(), text, buttons: buttons.to_vec(), danger, about };
         if !self.upkeep.dialogs.contains(&d) {
@@ -113,9 +123,19 @@ impl Control {
 
     /// Окно закрыли: показанный вопрос — это отказ, непоказанные сообщения подождут.
     pub(super) fn drop_dialog(&mut self) {
-        if self.dialog().is_some() {
-            self.upkeep.dialogs.pop_front();
+        if self.helping() {
+            // человек проверяет игру: вопрос подождёт
+            let text = t("Проверьте игру и откройте программу: она ждёт ответа.", "Check the game and open the app: it is waiting for your answer.");
+            return self.notify(Notice::Info, t("Помощник ждёт", "The helper is waiting"), text);
         }
+        if self.dialog().is_some() && self.upkeep.dialogs.pop_front().is_some_and(|d| d.about == About::Removed) {
+            self.out.push(Effect::Exit(false));
+        }
+    }
+
+    /// Проверка игры сорвалась: её вопрос больше не нужен.
+    pub(super) fn drop_help_dialog(&mut self) {
+        self.upkeep.dialogs.retain(|d| !matches!(d.about, About::Game(_)));
     }
 
     /// Нажата кнопка с этим номером.
@@ -126,11 +146,17 @@ impl Control {
             return self.out.push(Effect::Copy(self.z.root.display().to_string(), t("Путь к папке zapret скопирован", "The zapret folder path is copied")));
         }
         let Some(d) = self.upkeep.dialogs.pop_front() else { return };
+        if d.about == About::Removed {
+            return self.out.push(Effect::Exit(false));
+        }
+        if let About::Game(ask) = d.about {
+            return self.game_answer(now, ask, i);
+        }
         if i == 0 || i >= d.buttons.len() {
             return;
         }
         match d.about {
-            About::Info => {}
+            About::Info | About::Removed | About::Game(_) => {}
             About::News(new) => {
                 self.open_setup(now);
                 if let Some(s) = &mut self.setup {
@@ -208,23 +234,21 @@ impl Control {
             Job::Restore(false) if r.no_sum => {
                 self.ask_dialog(t("Файлы zapret", "zapret files"), format!("{}{}", t("Скачать файлы без проверки?", "Download the files without a check?"), no_sum_text()), &[t("Отмена", "Cancel"), t("Скачать", "Download")], About::Restore(true));
             }
-            Job::Restore(_) if r.zapret.error.is_none() => {
-                self.z.refresh();
-                self.strategies = self.z.strategies();
-                self.keep_selected();
-                self.log(t("Файлы zapret восстановлены", "zapret files restored"));
-                self.say(t("Файлы zapret восстановлены", "zapret files restored"), false);
-                if std::mem::take(&mut self.upkeep.start_after) && !self.running {
-                    self.start(OnFail::Show);
-                }
-            }
+            Job::Restore(_) if r.zapret.error.is_none() => self.restored(&r.release),
             Job::Remove if r.zapret.error.is_none() => {
                 self.log(t(
                     "«Удалить всё»: служба, задачи, ярлыки и настройки ZapretGUI удалены",
                     "“Remove everything”: service, tasks, shortcuts and settings removed",
                 ));
                 self.prefs.wipe();
-                self.out.push(Effect::Exit(false));
+                if r.left.is_empty() || !self.window {
+                    self.out.push(Effect::Exit(false));
+                } else {
+                    let text = tf!("Служба, задачи и настройки ZapretGUI удалены, а эти ярлыки Windows удалить не дала:\n•  {}\n\nУдалите их сами. Программа сейчас закроется.", "The service, tasks and ZapretGUI settings are removed, but Windows did not let these shortcuts be deleted:\n•  {}\n\nDelete them yourself. The app will close now.",
+                        r.left.join("\n•  ")
+                    );
+                    self.ask_dialog(t("Удалить всё", "Remove everything"), text, &[t("Понятно", "Got it")], About::Removed);
+                }
             }
             _ => {}
         }
@@ -235,8 +259,16 @@ impl Control {
     }
 
     fn keep_selected(&mut self) {
-        if !self.strategies.contains(&self.selected) {
-            self.selected = self.strategies.iter().find(|s| *s == "general").or(self.strategies.first()).cloned().unwrap_or_default();
+        if !self.is_active() && let Some(back) = self.lost.take_if(|s| self.strategies.contains(s)) {
+            self.selected = back; // пропавшая вернулась
+            self.banners.remove(&LOST);
+        } else if !self.strategies.contains(&self.selected) {
+            let other = self.strategies.iter().find(|s| *s == "general").or(self.strategies.first()).cloned().unwrap_or_default();
+            let old = std::mem::replace(&mut self.selected, other);
+            if !old.is_empty() && !self.strategies.is_empty() {
+                self.lost = Some(old);
+                self.tell_lost(!self.window);
+            }
         }
     }
 
@@ -286,7 +318,7 @@ impl Control {
     pub fn updates_seen(&mut self, zapret: Option<String>, app: Option<Release>) {
         self.upkeep.new_zapret = zapret.filter(|v| newer(v, &self.z.version()));
         self.upkeep.new_app = app.filter(|r| newer(&r.version, env!("CARGO_PKG_VERSION")));
-        if let Some(r) = self.upkeep.new_app.clone().filter(|_| self.prefs.flag("GuiAutoUpdate", false) && !self.busy()) {
+        if let Some(r) = self.upkeep.new_app.clone().filter(|_| self.prefs.flag("GuiAutoUpdate", false) && !self.busy() && !self.helping()) {
             if r.sum != Sum::None {
                 self.log(format!("{}{}", t("Автообновление ZapretGUI до v", "Auto-updating ZapretGUI to v"), r.version));
                 return self.job(Job::App(r));
@@ -294,7 +326,7 @@ impl Control {
             self.log(t("Автообновление ZapretGUI отложено: в релизе нет контрольной суммы", "ZapretGUI auto-update postponed: no checksum in the release"));
         }
         if let Some(v) = self.upkeep.new_zapret.clone() {
-            if self.prefs.flag("ZapretAutoUpdate", false) && !self.busy() && !self.upkeep.zapret_tried {
+            if self.prefs.flag("ZapretAutoUpdate", false) && !self.busy() && !self.helping() && !self.upkeep.zapret_tried {
                 self.upkeep.zapret_tried = true;
                 self.log(format!("{}{v}", t("Автообновление zapret до v", "Auto-updating zapret to v")));
                 self.find_release(Target::Zapret, true);
@@ -324,8 +356,12 @@ impl Control {
             return;
         }
         self.upkeep.looking = true;
+        let text = t("Проверяю обновления…", "Checking for updates…");
+        if target == Target::Zapret {
+            self.update_step(text.into(), "");
+        }
         if !quiet {
-            self.say(t("Проверяю обновления…", "Checking for updates…"), false);
+            self.say(text, false);
         }
         self.out.push(Effect::FindRelease(target, quiet));
     }
@@ -334,8 +370,13 @@ impl Control {
         self.upkeep.looking = false;
         let r = match r {
             Ok(r) => r,
-            Err(e) if quiet => return self.log(format!("{}{e}", t("Не удалось проверить обновления: ", "Update check failed: "))),
-            Err(e) => return self.say(format!("{}{e}", t("Не удалось проверить обновления: ", "Update check failed: ")), true),
+            Err(e) => {
+                let text = format!("{}{e}", t("Не удалось проверить обновления: ", "Update check failed: "));
+                if target == Target::Zapret {
+                    self.update_step(text.clone(), t("Повторить", "Retry"));
+                }
+                return if quiet { self.log(text) } else { self.say(text, true) };
+            }
         };
         let local = if target == Target::App { env!("CARGO_PKG_VERSION").to_string() } else { self.z.version() };
         let new = newer(&r.version, &local);
@@ -344,13 +385,17 @@ impl Control {
             Target::Zapret => self.upkeep.new_zapret = new.then(|| r.version.clone()),
         }
         self.update_banner();
+        let latest = format!("{}{local}", t("Установлена последняя версия: v", "Latest version installed: v"));
+        if target == Target::Zapret {
+            if new {
+                self.update_step(tf!("Вышла v{}: в новых версиях появляются новые стратегии.", "v{} is out: new versions bring new strategies.", r.version), t("Обновить", "Update"));
+            } else {
+                self.update_step(latest.clone(), "");
+            }
+        }
         if !new {
             if !quiet {
-                let text = format!("{}{local}", t("Установлена последняя версия: v", "Latest version installed: v"));
-                if target == Target::Zapret {
-                    self.no_new_zapret(&text);
-                }
-                self.say(text, false);
+                self.say(latest, false);
             }
             return;
         }
@@ -402,10 +447,12 @@ impl Control {
             return;
         }
         self.upkeep.new_zapret = None;
+        self.upkeep.absent.clear();
         self.update_banner();
         let v = self.z.version();
         self.log(format!("{}{v}", t("zapret обновлён до v", "zapret updated to v")));
         self.say(format!("{}{v}", t("zapret обновлён до v", "zapret updated to v")), false);
+        self.update_step(tf!("zapret обновлён до v{v}. Повторите подбор.", "zapret updated to v{v}. Test again."), "");
         if !r.moved.is_empty() {
             self.log(format!(
                 "{}{}",
@@ -455,7 +502,11 @@ impl Control {
         } else {
             tf!("\n\nУбранные не удалены — они в папке old-strategies\\v{old_v}", "\n\nRemoved ones are not deleted — they are in old-strategies\\v{old_v}")
         };
-        let text = format!("{was}{}{}{kept}", list(t("Новые", "New"), &added), list(t("Убраны", "Removed"), &gone));
+        let mine = match &self.lost {
+            Some(s) if gone.contains(s) => tf!("Вашей стратегии «{s}» больше нет, сейчас выбрана «{}». Подберите новую.\n\n", "Your strategy “{s}” is gone, “{}” is selected now. Find a new one.\n\n", self.selected),
+            _ => String::new(),
+        };
+        let text = format!("{mine}{was}{}{}{kept}", list(t("Новые", "New"), &added), list(t("Убраны", "Removed"), &gone));
         let buttons: &[_] = if added.is_empty() { &[t("Понятно", "Got it")] } else { &[t("Закрыть", "Close"), t("Проверить новые", "Test the new ones")] };
         self.ask_dialog(&tf!("Что нового в zapret v{v}", "What's new in zapret v{v}"), text, buttons, About::News(added));
     }
@@ -508,28 +559,66 @@ impl Control {
         }
     }
 
-    pub(super) fn verify_files(&mut self) {
-        let missing = self.z.missing_files();
+    /// Проверяет файлы — и общие, и те, что нужны выбранной стратегии. Текст ответа, если всё на месте.
+    pub(super) fn verify_files(&mut self) -> Option<String> {
+        let mut list = self.z.missing_for(&self.selected);
         let n = self.z.strategies().len();
-        if missing.is_empty() && n > 0 {
-            return self.say(format!("{}{n}", t("Все нужные файлы zapret на месте. Стратегий: ", "All required zapret files are in place. Strategies: ")), false);
+        if list.is_empty() && n > 0 {
+            let text = format!("{}{n}", t("Все нужные файлы zapret на месте. Стратегий: ", "All required zapret files are in place. Strategies: "));
+            self.say(text.clone(), false);
+            return Some(text);
         }
-        let mut list: Vec<String> = missing.into_iter().map(String::from).collect();
         if n == 0 {
             list.push(t("стратегии (.bat)", "strategies (.bat)").into());
         }
         self.ask_restore(t("Не хватает файлов:", "Missing files:"), &list, false);
+        None
+    }
+
+    /// Пропавшие файлы скачаны и разложены. release — что есть в релизе.
+    fn restored(&mut self, release: &[String]) {
+        self.z.refresh();
+        self.strategies = self.z.strategies();
+        self.keep_selected();
+        let start = std::mem::take(&mut self.upkeep.start_after);
+        let (again, absent): (Vec<_>, Vec<_>) = self.z.missing_for(&self.selected).into_iter().partition(|f| release.contains(&f.to_lowercase()));
+        if !again.is_empty() {
+            self.log(format!("{}{}", t("Скачанные файлы zapret снова пропали: ", "Downloaded zapret files are gone again: "), again.join(", ")));
+            return self.ask_restore(t("Файлы скачались, но снова пропали:", "The files were downloaded but are gone again:"), &again, start);
+        }
+        if !absent.is_empty() {
+            self.log(format!("{}{}", t("В релизе zapret нет файлов: ", "The zapret release has no files: "), absent.join(", ")));
+            self.upkeep.absent.clone_from(&absent);
+            return self.tell_absent(&absent);
+        }
+        self.log(t("Файлы zapret восстановлены", "zapret files restored"));
+        self.say(t("Файлы zapret восстановлены", "zapret files restored"), false);
+        self.files_step(t("Файлы вернулись. Повторите подбор.", "The files are back. Test again.").into());
+        if start && !self.running {
+            self.start(OnFail::Show);
+        }
+    }
+
+    /// Этих файлов нет и в релизе: скачивание не поможет.
+    fn tell_absent(&mut self, files: &[String]) {
+        let text = tf!("Стратегии «{}» нужны файлы, которых нет ни в папке, ни в релизе zapret:\n•  {}\n\nБез них она не включится. Верните файлы в папку zapret сами или выберите другую стратегию.", "The strategy “{}” needs files that are neither in the folder nor in the zapret release:\n•  {}\n\nIt won't turn on without them. Put the files back into the zapret folder yourself or pick another strategy.",
+            self.selected, files.join("\n•  ")
+        );
+        self.ask_dialog(t("Файлы zapret", "zapret files"), text, &[t("Понятно", "Got it")], About::Info);
     }
 
     /// start — после скачивания включить обход.
     fn ask_restore(&mut self, head: &str, missing: &[String], start: bool) {
+        if missing.iter().all(|f| self.upkeep.absent.contains(f)) {
+            return self.tell_absent(missing);
+        }
         self.upkeep.start_after = start;
         const MAX: usize = 8;
         let list = missing.iter().take(MAX).map(|f| format!("•  {f}")).collect::<Vec<_>>().join("\n");
         let more = if missing.len() > MAX { tf!("\nи ещё {}", "\nand {} more", missing.len() - MAX) } else { String::new() };
         let then = if start { t(" Потом обход включится сам.", " Then the bypass turns on by itself.") } else { "" };
         let text = tf!("{head}\n{list}{more}\n\nЧаще всего их удаляет антивирус. Сначала добавьте в его исключения папку {}, иначе он удалит файлы снова.\n\n\
-             Скачать недостающие из последнего релиза zapret? Ваши списки и настройки не меняются.{then}", "{head}\n{list}{more}\n\nUsually an antivirus removes them. First add the folder {} to its exclusions, or it will remove the files again.\n\nDownload the missing ones from the latest zapret release? Your lists and settings stay as they are.{then}",
+             Скачать недостающие из релиза zapret на GitHub? Ваши списки и настройки не меняются.{then}", "{head}\n{list}{more}\n\nUsually an antivirus removes them. First add the folder {} to its exclusions, or it will remove the files again.\n\nDownload the missing ones from the zapret release on GitHub? Your lists and settings stay as they are.{then}",
             self.z.root.display()
         );
         let buttons = [t("Отмена", "Cancel"), t("Скопировать путь", "Copy the path"), t("Скачать", "Download")];
@@ -713,7 +802,7 @@ impl Control {
         self.ask_dialog(t("Удалить всё", "Remove everything"), text.into(), &[t("Отмена", "Cancel"), t("Продолжить", "Continue")], About::Remove);
     }
 
-    pub(super) fn upkeep_rows(&self) -> Vec<Row> {
+    pub(super) fn upkeep_rows(&self, more: bool) -> Vec<Row> {
         let mut v = Vec::new();
         let mut add = |id, name, hint: &str, look| v.push(Row { id, name, hint: hint.into(), look });
         let on = |name: &str| Look::Switch(self.prefs.flag(name, false));
@@ -729,6 +818,9 @@ impl Control {
         add(Setting::Export, t("Сохранить настройки в файл", "Save settings to a file"), t("списки, стратегия, вид программы", "lists, strategy, app look"), Look::Button(String::new()));
         add(Setting::Import, t("Загрузить настройки из файла", "Load settings from a file"), t("прежние перед этим сохранятся", "the current ones are saved first"), Look::Button(String::new()));
         add(Setting::Verify, t("Проверить файлы zapret", "Verify zapret files"), t("не удалил ли антивирус winws или драйвер", "did an antivirus remove winws or the driver"), Look::Button(String::new()));
+        let row = settings::more_row(t("старые стратегии, ярлыки, переносной режим, удаление", "old strategies, shortcuts, portable mode, removal"), self.more);
+        add(row.id, row.name, &row.hint, row.look);
+        if !more { return v }
         let old = self.old_count();
         add(Setting::Old, t("Старые стратегии", "Old strategies"), t("остались от прошлых версий zapret", "left from previous zapret versions"), Look::Button(if old == 0 { t("нет", "none").into() } else { tf!("{old} шт.", "{old} files") }));
         add(Setting::Shortcuts, t("Создать ярлыки", "Create shortcuts"), t("на рабочем столе и в меню «Пуск»", "on the desktop and in the Start menu"), Look::Button(String::new()));
@@ -790,16 +882,17 @@ pub fn plain_notes(markdown: &str) -> String {
 
 /// Работа, у которой нет своего места в `bypass`: скачать и разложить пропавшие файлы zapret.
 pub fn restore(root: &Path, blind: bool, cancelled: update::Cancel) -> JobDone {
-    let r = update::zapret_release().and_then(|rel| {
-        if rel.sum == Sum::None && !blind {
-            return Ok(true);
+    let mut done = JobDone::default();
+    let r = update::release_for(&Zapret::new(root)).and_then(|rel| {
+        done.no_sum = rel.sum == Sum::None && !blind;
+        if done.no_sum {
+            return Ok(Vec::new());
         }
-        let p = update::prepare(root, &rel, blind, cancelled)?;
-        update::copy_missing(&p, root).map(|()| false)
+        update::copy_missing(&update::prepare(root, &rel, blind, cancelled)?, root)
     });
-    let (no_sum, error) = match r {
-        Ok(no_sum) => (no_sum, None),
-        Err(e) => (false, Some(e)),
-    };
-    JobDone { zapret: Updated { error, ..Default::default() }, no_sum }
+    match r {
+        Ok(files) => done.release = files,
+        Err(e) => done.zapret.error = Some(e),
+    }
+    done
 }

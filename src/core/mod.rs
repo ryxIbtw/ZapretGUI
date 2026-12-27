@@ -1,6 +1,7 @@
 pub mod backup;
 pub mod control;
 pub mod diag;
+pub mod direct;
 pub mod dt;
 pub mod flow_test;
 pub mod folder_acl;

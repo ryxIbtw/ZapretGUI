@@ -1,6 +1,6 @@
 // Страница «Настройки»: строки приходят из программы (src/core/control/settings.rs).
 import { Theme, Label, L } from "theme.slint";
-import { Press, Pill, TextField, Modal, Switch, Menu, Choice, Tab } from "widgets.slint";
+import { Press, Pill, TextField, Modal, Switch, Menu, Choice, Tab, Push, Sheet } from "widgets.slint";
 import { Icon } from "theme.slint";
 import { Home } from "home.slint";
 
@@ -52,6 +52,7 @@ component SettingCard inherits Press {
                         Label { text: "?"; font-size: 12px; color: Theme.muted; }
                     }
                     q := TouchArea { mouse-cursor: pointer; clicked => { note.show(); } }
+                    Push { round: 9px; gap: 2px; go => { note.show(); } }
                     note := PopupWindow {
                         y: 24px; width: 340px; height: words.preferred-height + 24px;
                         Rectangle {
@@ -70,7 +71,7 @@ component SettingCard inherits Press {
     menu := Menu { x: root.width - self.width; y: root.height + 4px; width: min(280px, root.width); choices: data.choices; picked(n) => { Config.choose(index, n); } }
 }
 
-export component SettingsPage inherits Rectangle {
+export component SettingsPage inherits Sheet {
     VerticalLayout {
         padding: Home.simple ? 16px : 28px; padding-top: Home.simple ? 4px : 28px; padding-bottom: 0; spacing: 12px;
         if !Home.simple : Label { text: L.t("Настройки", "Settings"); font-size: 23px; font-weight: 600; height: 34px; }
@@ -78,16 +79,21 @@ export component SettingsPage inherits Rectangle {
             alignment: start; spacing: 6px;
             for t[i] in Config.tabs : Tab { text: t; on: Config.tab == i; clicked => { Config.tab = i; Config.opened(); } }
         }
-        Flickable {
+        // место по краям — чтобы свечение карточек не обрезалось
+        area := Rectangle {
+            property <length> side: Home.simple ? 16px : 28px;
             vertical-stretch: 1;
-            content-height: list.preferred-height;
-            // большое окно: по две в ряд
-            list := Rectangle {
-                property <int> columns: self.width >= 1184px ? 2 : 1;
-                property <length> cell: (self.width - (columns - 1) * 12px) / columns;
-                x: 0; y: 0; width: parent.width;
-                preferred-height: ceil(Config.rows.length / columns) * 76px + 10px; height: self.preferred-height;
-                for r[i] in Config.rows : SettingCard { x: mod(i, columns) * (cell + 12px); y: floor(i / columns) * 76px; width: cell; data: r; index: i; }
+            Flickable {
+                x: -area.side; y: -10px; width: parent.width + 2 * area.side; height: parent.height + 10px;
+                content-height: list.preferred-height;
+                // большое окно: по две в ряд
+                list := Rectangle {
+                    property <int> columns: self.width >= 1184px ? 2 : 1;
+                    property <length> cell: (self.width - (columns - 1) * 12px) / columns;
+                    x: area.side; y: 10px; width: parent.width - 2 * area.side;
+                    preferred-height: ceil(Config.rows.length / columns) * 76px + 20px; height: self.preferred-height;
+                    for r[i] in Config.rows : SettingCard { x: mod(i, columns) * (cell + 12px); y: floor(i / columns) * 76px; width: cell; data: r; index: i; }
+                }
             }
         }
     }
@@ -112,6 +118,7 @@ export component QuestionBox inherits Modal {
                 key-pressed(e) => {
                     if e.text == Key.Escape { Question.cancel(); return accept; }
                     if e.text == Key.Return { root.done(); return accept; }
+                    if e.text == Key.Tab || e.text == Key.Backtab { return reject; }
                     Question.key(); accept
                 }
             }
@@ -123,6 +130,7 @@ export component QuestionBox inherits Modal {
                 x: mod(i, 8) * 36px; y: floor(i / 8) * 36px; width: 28px; height: 28px; border-radius: 8px; background: c;
                 border-width: t.has-hover ? 2px : 0px; border-color: Theme.text;
                 t := TouchArea { mouse-cursor: pointer; clicked => { Question.sample(i); } }
+                Push { round: 8px; go => { Question.sample(i); } }
             }
         }
         if !Question.hotkey : HorizontalLayout {

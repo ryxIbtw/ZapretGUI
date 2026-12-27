@@ -13,10 +13,24 @@ const EXCLUDED_YET_BROKEN: Text = Text(
     " opens without the bypass but not with it, although it is already excluded. Turn the game filter and IPSet off or switch the strategy.",
 );
 
-const NO_SERVER_OFF: Text = Text(
-    " не открывается и без обхода: сервер сайта не отвечает. Похоже, он не работает или закрыт по адресу — «Мои домены» и другая стратегия вряд ли помогут.",
-    " doesn't open without the bypass either: its server doesn't respond. It seems to be down or blocked by address — My domains and another strategy are unlikely to help.",
-);
+/// Сайт не открылся и без обхода, а дело не в блокировке. None — может быть и в ней.
+fn stop_text_off(stop: Stop) -> Option<&'static str> {
+    Some(match stop {
+        Stop::Address => t(
+            " не открывается и без обхода: сервер сайта не отвечает. Похоже, он не работает или закрыт по адресу — «Мои домены» и другая стратегия вряд ли помогут.",
+            " doesn't open without the bypass either: its server doesn't respond. It seems to be down or blocked by address — My domains and another strategy are unlikely to help.",
+        ),
+        Stop::Cert => t(
+            " не открывается и без обхода: у сайта неверный сертификат. Проверьте дату и время на компьютере. Если они верны, дело в самом сайте или вместо него отвечает заглушка провайдера.",
+            " doesn't open without the bypass either: its certificate is not valid. Check the date and time on the computer. If they are right, the site itself is to blame, or a provider's stub page answers instead.",
+        ),
+        Stop::Secure => t(
+            " не открывается и без обхода: защищённое соединение с сайтом не устанавливается. Попробуйте открыть его в браузере.",
+            " doesn't open without the bypass either: a secure connection can't be set up. Try opening it in a browser.",
+        ),
+        _ => return None,
+    })
+}
 
 /// Сайт остановился там, где обход не помощник. None — страницу не отдал сервер, и обход может помочь.
 fn stop_text(stop: Stop) -> Option<&'static str> {
@@ -25,6 +39,10 @@ fn stop_text(stop: Stop) -> Option<&'static str> {
             ": такой адрес не нашёлся. Проверьте, нет ли опечатки. Если адрес верный, похоже, мешает DNS — включите защищённый DNS в браузере или в Windows.",
             ": no such address was found. Check for typos. If the address is right, DNS seems to be the cause — turn on secure DNS in the browser or in Windows.",
         ),
+        Stop::Dns => t(
+            " не открывается: DNS не ответил вовремя, и адрес сайта узнать не вышло. Проверьте ещё раз. Если повторится, включите защищённый DNS в браузере или в Windows.",
+            " doesn't open: DNS did not answer in time, so the site address is unknown. Check again. If this repeats, turn on secure DNS in the browser or in Windows.",
+        ),
         Stop::Local => t(
             " не открывается: его адрес ведёт на этот же компьютер. Похоже, сайт закрыт в файле hosts или через DNS. Обход тут не поможет.",
             " doesn't open: its address points to this very computer. The site seems to be blocked in the hosts file or by DNS. The bypass won't help here.",
@@ -32,6 +50,14 @@ fn stop_text(stop: Stop) -> Option<&'static str> {
         Stop::Address => t(
             " не открывается: сервер сайта не отвечает. Похоже, он не работает или закрыт по адресу — «Мои домены» и другая стратегия вряд ли помогут.",
             " doesn't open: its server doesn't respond. It seems to be down or blocked by address — My domains and another strategy are unlikely to help.",
+        ),
+        Stop::Cert => t(
+            " не открывается: у сайта неверный сертификат. Проверьте дату и время на компьютере. Если они верны, дело в самом сайте или вместо него отвечает заглушка провайдера — «Мои домены» вряд ли помогут.",
+            " doesn't open: its certificate is not valid. Check the date and time on the computer. If they are right, the site itself is to blame, or a provider's stub page answers instead — My domains is unlikely to help.",
+        ),
+        Stop::Secure => t(
+            " не открывается: сервер отвечает, но защищённое соединение с ним не устанавливается. Попробуйте открыть сайт в браузере — «Мои домены» вряд ли помогут.",
+            " doesn't open: its server responds, but a secure connection can't be set up. Try opening the site in a browser — My domains is unlikely to help.",
         ),
         Stop::Answer => return None,
     })
@@ -99,7 +125,7 @@ impl EditKind {
             EditKind::Ips => t("IP или подсеть, например 1.2.3.0/24", "IP or subnet, e.g. 1.2.3.0/24"),
             EditKind::Targets => t("сайт, например twitch.tv или https://site.com/page", "site, e.g. twitch.tv or https://site.com/page"),
             EditKind::Services => t("адрес, например twitch.tv", "address, e.g. twitch.tv"),
-            EditKind::Apps => t("программа, например game.exe", "program, e.g. game.exe"),
+            EditKind::Apps => t("или впишите сами, например game.exe", "or type it, e.g. game.exe"),
             EditKind::Profiles => t("название, например «Игры»", "name, e.g. “Games”"),
         }
     }
@@ -676,11 +702,24 @@ impl Control {
         self.out.push(Effect::Probe(s.url.clone()));
     }
 
-    /// stop — где сайт остановился, если не открылся.
-    pub fn probed(&mut self, ms: Option<u32>, stop: Option<Stop>) {
-        let vpn = self.vpn.is_some();
+    /// stop — где сайт остановился, если не открылся; tun — какой VPN работает; past — проверка прошла мимо VPN.
+    pub fn probed(&mut self, ms: Option<u32>, stop: Option<Stop>, tun: Option<&str>, past: bool) {
+        self.site_answer(ms, stop, tun, past);
+        if past && let Some(s) = &mut self.site_check {
+            if ms.is_some() {
+                s.text.text.push('.');
+            }
+            s.text.text += t(" Проверено мимо VPN.", " Checked past the VPN.");
+        }
+    }
+
+    fn site_answer(&mut self, ms: Option<u32>, stop: Option<Stop>, tun: Option<&str>, past: bool) {
+        let vpn = self.vpn.is_some() && !past;
+        // обычный VPN адресов не подменяет, но сайт мог открываться через него, а не через обход
+        let tun = !vpn && !past && tun.is_some_and(|v| v != self.prefs.get_or("TunAccepted", ""));
         let offline = self.fresh().is_some_and(|s| !s.net);
         let stop = stop.filter(|_| ms.is_none() && !vpn && !offline); // через VPN и без интернета это ни о чём не говорит
+        let stop = stop.filter(|s| !tun || matches!(s, Stop::Name | Stop::Dns | Stop::Local | Stop::Cert));
         let Some(host) = self.site_check.as_ref().map(|s| s.host.clone()) else { return };
         let (zapret, own) = self.exclusions();
         let excluded = match ms {
@@ -694,7 +733,7 @@ impl Control {
         let curable = matches!(stop, None | Some(Stop::Answer)) && !offline;
         (s.busy, s.result, s.stop, s.can_add) = (false, Some(ms), stop, ms.is_none() && excluded.is_none() && curable && !covered);
         // найти адрес сайта обход не мешает и не помогает
-        s.can_try_off = ms.is_none() && can_try && !matches!(stop, Some(Stop::Name | Stop::Local));
+        s.can_try_off = ms.is_none() && can_try && !matches!(stop, Some(Stop::Name | Stop::Dns | Stop::Local));
         if ms.is_none() && s.opens_off && excluded.is_some() {
             // исключение только что добавили по нашему же совету
             (s.can_try_off, s.text) = (false, cell(format!("{}{}", s.host, EXCLUDED_YET_BROKEN.get()), Tone::Danger));
@@ -702,14 +741,24 @@ impl Control {
         }
         s.text = match ms {
             Some(ms) => {
-                let via = if vpn { t(". Проверка шла через VPN, обход тут ни при чём", ". The check went through a VPN, not the bypass") } else { "" };
-                cell(format!("{}{}{ms}{}{via}", s.host, t(" открывается · ", " opens · "), t(" мс", " ms")), if vpn { Tone::Warn } else { Tone::Good })
+                let via = if vpn {
+                    t(". Проверка шла через VPN, обход тут ни при чём", ". The check went through a VPN, not the bypass")
+                } else if tun {
+                    t(". Работает VPN: возможно, сайт открылся через него, а не благодаря обходу", ". A VPN is running: the site may have opened through it, not thanks to the bypass")
+                } else {
+                    ""
+                };
+                cell(format!("{}{}{ms}{}{via}", s.host, t(" открывается · ", " opens · "), t(" мс", " ms")), if vpn || tun { Tone::Warn } else { Tone::Good })
             }
             None if offline => cell(format!("{}{}", s.host, t(" не открывается: похоже, нет интернета.", " doesn't open: there seems to be no internet.")), Tone::Danger),
             None if let Some(why) = stop.and_then(stop_text) => cell(format!("{}{why}", s.host), Tone::Danger),
             None if let Some(why) = excluded => {
                 cell(format!("{}{}{why}.", s.host, t(" не открывается. «Мои домены» не помогут: ", " doesn't open. My domains won't help: ")), Tone::Danger)
             }
+            None if tun => cell(
+                format!("{}{}", s.host, t(" не открывается, но работает VPN, и он мог помешать проверке. Выключите его и проверьте ещё раз.", " doesn't open, but a VPN is running and may have got in the way. Turn it off and check again.")),
+                Tone::Warn,
+            ),
             None => cell(
                 format!("{}{}{}", s.host,
                     if stop.is_some() {
@@ -774,7 +823,7 @@ impl Control {
         }
         let Some(host) = self.site_check.as_ref().map(|s| s.host.clone()) else { return };
         let (zapret, own) = self.exclusions();
-        let no_server = self.site_check.as_ref().is_some_and(|s| s.stop == Some(Stop::Address));
+        let not_blocked = self.site_check.as_ref().and_then(|s| s.stop).and_then(stop_text_off);
         let (mut add, mut exclude) = (false, false);
         let (mut text, mut tone) = match (p.ms, p.again) {
             _ if error.is_some() && self.running => {
@@ -794,7 +843,7 @@ impl Control {
                 exclude = true;
                 (host.clone() + t(" без обхода открывается, а с ним нет. Добавьте его в «Исключения».", " opens without the bypass but not with it. Add it to Exclusions."), Tone::Warn)
             }
-            (None, _) if no_server => (host.clone() + NO_SERVER_OFF.get(), Tone::Danger),
+            (None, _) if let Some(why) = not_blocked => (host.clone() + why, Tone::Danger),
             (None, _) => {
                 let what = if zapret.has(&host) {
                     format!("{}{}.", t("«Мои домены» не помогут: ", "My domains won't help: "), IN_ZAPRET.get())

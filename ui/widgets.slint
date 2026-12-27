@@ -3,18 +3,44 @@ import { Theme, Label, Icon, L } from "theme.slint";
 
 export struct Choice { text: string, on: bool }
 
-// Карточка, которую можно нажать.
+// Нажатие с клавиатуры: Tab переходит сюда, пробел или Enter нажимает.
+export component Push inherits FocusScope {
+    in property <length> round: 12px;
+    in property <length> gap: 3px;
+    out property <bool> lit: self.has-focus && Theme.ring;
+    callback go();
+    focus-on-click: false;
+    focus-gained(why) => { if why == FocusReason.tab-navigation { Theme.ring = true; } }
+    key-pressed(e) => {
+        if !root.lit || (e.text != Key.Return && e.text != Key.Space) { return reject; }
+        // удержанная клавиша нажимает один раз
+        if !e.repeat { root.go(); }
+        accept
+    }
+    Rectangle {
+        x: -root.gap; y: -root.gap; width: root.width + 2 * root.gap; height: root.height + 2 * root.gap;
+        border-radius: root.round + root.gap; border-width: root.lit ? 2px : 0px; border-color: Theme.accent;
+    }
+}
+
+// Карточка, которую можно нажать. Под мышью светится, как неон.
 export component Press inherits Rectangle {
     in property <bool> enabled: true;
+    in property <color> glow: Theme.accent;
+    in property <float> neon: 0.3;
+    in property <color> rest: Theme.shadow;
+    out property <bool> lit: hot || keys.lit;
     out property <bool> hot: touch.has-hover && enabled;
     out property <bool> down: touch.pressed && enabled;
     callback clicked <=> touch.clicked;
     callback scrolled <=> touch.scroll-event;
     background: self.hot ? Theme.hover : Theme.surface;
     border-radius: 12px;
-    animate background { duration: Theme.quick; easing: ease-out; }
-    drop-shadow-blur: 10px; drop-shadow-offset-y: 2px; drop-shadow-color: Theme.shadow;
+    border-width: 1px; border-color: Theme.neon(glow, lit ? 0.6 : 0);
+    animate background, border-color, drop-shadow-color, drop-shadow-blur { duration: Theme.quick; easing: ease-out; }
+    drop-shadow-blur: lit ? 20px : 10px; drop-shadow-offset-y: lit ? 0px : 2px; drop-shadow-color: lit ? Theme.neon(glow, neon) : rest;
     touch := TouchArea { enabled: root.enabled; mouse-cursor: root.enabled ? pointer : default; }
+    keys := Push { enabled: root.enabled; round: root.border-radius; go => { root.clicked(); } }
     @children
 }
 
@@ -22,9 +48,9 @@ export component IconButton inherits Press {
     in property <string> icon;
     width: 36px; height: 36px;
     border-radius: 8px;
-    drop-shadow-color: transparent;
+    rest: root.glow.with-alpha(0); neon: 0.45;
     background: self.down ? Theme.line : self.hot ? Theme.knob : Theme.knob.with-alpha(0);
-    Icon { width: 18px; height: 18px; commands: icon; stroke: !root.enabled ? Theme.dim : root.hot ? Theme.text : Theme.muted; }
+    Icon { width: 18px; height: 18px; commands: icon; stroke: !root.enabled ? Theme.dim : root.lit ? Theme.text : Theme.muted; }
 }
 
 export component Pill inherits Press {
@@ -32,7 +58,7 @@ export component Pill inherits Press {
     // спокойная кнопка: не главное действие
     in property <bool> quiet;
     height: 36px; border-radius: 8px;
-    drop-shadow-color: transparent;
+    rest: root.glow.with-alpha(0); neon: quiet ? 0.4 : 0.65;
     width: label.preferred-width + 32px;
     opacity: root.enabled ? 1 : 0.45;
     background: quiet ? (self.down ? Theme.line : self.hot ? Theme.knob.mix(Theme.text, 0.88) : Theme.knob) : self.down ? Theme.accent.darker(0.2) : self.hot ? Theme.accent.mix(Theme.text, 0.82) : Theme.accent;
@@ -46,7 +72,10 @@ export component Link inherits Rectangle {
     height: 20px;
     width: label.preferred-width;
     touch := TouchArea { enabled: root.enabled; mouse-cursor: root.enabled ? pointer : default; }
+    Push { enabled: root.enabled; round: 4px; go => { root.clicked(); } }
     label := Label { text: root.text; font-size: 13px; animate color { duration: Theme.quick; } color: !root.enabled ? Theme.dim : touch.has-hover ? Theme.text : Theme.accent; }
+    // черта под ссылкой выезжает из середины
+    Rectangle { y: parent.height - 1px; height: 1px; width: touch.has-hover && root.enabled ? parent.width : 0px; background: Theme.accent; animate width { duration: Theme.quick; easing: ease-out; } }
 }
 
 export component TextField inherits Rectangle {
@@ -101,23 +130,42 @@ export component Modal inherits Rectangle {
     callback cancel();
     callback accept-it();
     background: #000000a0;
+    // окно проявляется и чуть поднимается
+    property <float> shown: 0;
+    animate shown { duration: Theme.calm; easing: ease-out; }
+    init => { root.shown = 1; }
+    opacity: shown;
     TouchArea { }
     keys := FocusScope {
         init => { if !root.has-input { self.focus(); } }
         key-pressed(e) => {
             if e.text == Key.Escape { root.cancel(); return accept; }
-            if e.text == Key.Return { root.accept-it(); return accept; }
+            if e.text == Key.Return { if !e.repeat { root.accept-it(); } return accept; }
+            if e.text == Key.Tab || e.text == Key.Backtab { Theme.tab(e.text == Key.Backtab || e.modifiers.shift); return accept; }
             reject
         }
+        Rectangle {
+            y: box.y; width: box.width; height: box.height; border-radius: 12px; background: Theme.surface;
+            drop-shadow-blur: 32px; drop-shadow-offset-y: 8px; drop-shadow-color: #00000066;
+        }
+        box := Rectangle {
+            y: (parent.height - self.height) / 2 + (1 - root.shown) * 16px;
+            width: min(root.wide, parent.width - 40px); height: min(root.tall, parent.height - 40px);
+            background: Theme.surface; border-radius: 12px; border-width: 1px; border-color: Theme.line;
+            clip: true;
+            @children
+        }
     }
+}
+
+// Страница: проявляется и чуть поднимается, когда её открывают.
+export component Sheet inherits Rectangle {
+    property <float> shown: 0;
+    animate shown { duration: Theme.calm; easing: ease-out; }
+    init => { root.shown = 1; }
+    opacity: shown;
     Rectangle {
-        width: box.width; height: box.height; border-radius: 12px; background: Theme.surface;
-        drop-shadow-blur: 32px; drop-shadow-offset-y: 8px; drop-shadow-color: #00000066;
-    }
-    box := Rectangle {
-        width: min(root.wide, parent.width - 40px); height: min(root.tall, parent.height - 40px);
-        background: Theme.surface; border-radius: 12px; border-width: 1px; border-color: Theme.line;
-        clip: true;
+        x: 0; y: (1 - root.shown) * 14px; width: root.width; height: root.height;
         @children
     }
 }
@@ -126,7 +174,8 @@ export component Switch inherits Rectangle {
     in property <bool> on;
     width: 44px; height: 24px; border-radius: 12px;
     background: on ? Theme.accent : Theme.knob;
-    animate background { duration: Theme.quick; }
+    drop-shadow-blur: 12px; drop-shadow-color: Theme.neon(Theme.accent, on ? 0.4 : 0);
+    animate background, drop-shadow-color { duration: Theme.quick; }
     Rectangle {
         x: root.on ? 23px : 3px;
         animate x { duration: Theme.quick; easing: ease-out; }
@@ -142,16 +191,41 @@ export component Menu inherits PopupWindow {
     in property <length> limit: 392px;
     callback picked(int);
     height: min(limit, choices.length * item + 12px);
-    Rectangle {
-        background: Theme.surface;
-        border-radius: 12px; border-width: 1px; border-color: Theme.line;
-        Flickable {
+    // строка, на которую указывают стрелки; сначала — выбранная сейчас
+    property <int> at: -1;
+    property <float> shown: 0;
+    animate shown { duration: Theme.quick; easing: ease-out; }
+    function show-at() {
+        if root.at * item + list.content-y < 0px { list.content-y = -root.at * item; }
+        else if (root.at + 1) * item + list.content-y > list.height { list.content-y = list.height - (root.at + 1) * item; }
+    }
+    function go(to: int) {
+        if choices.length > 0 { Theme.ring = true; root.at = mod(to + choices.length, choices.length); root.show-at(); }
+    }
+    keys := FocusScope {
+        opacity: root.shown;
+        init => { self.focus(); root.shown = 1; }
+        key-pressed(e) => {
+            if e.text == Key.DownArrow || (e.text == Key.Tab && !e.modifiers.shift) { root.go(root.at + 1); return accept; }
+            if e.text == Key.UpArrow || e.text == Key.Tab || e.text == Key.Backtab { root.go(max(root.at, 0) - 1); return accept; }
+            if e.text == Key.Home { root.go(0); return accept; }
+            if e.text == Key.End { root.go(choices.length - 1); return accept; }
+            if e.text == Key.Return || e.text == Key.Space {
+                if !e.repeat && root.at >= 0 { root.picked(root.at); root.close(); }
+                return accept;
+            }
+            reject
+        }
+        Rectangle { background: Theme.surface; border-radius: 12px; border-width: 1px; border-color: Theme.line; }
+        list := Flickable {
             x: 6px; y: 6px; width: parent.width - 12px; height: parent.height - 12px;
             content-height: choices.length * item;
             for c[i] in choices : Rectangle {
                 y: i * item; height: item; width: parent.width;
                 border-radius: 8px;
-                background: t.has-hover ? Theme.hover : transparent;
+                background: t.has-hover || (Theme.ring && root.at == i) ? Theme.hover : transparent;
+                border-width: Theme.ring && root.at == i ? 1px : 0px; border-color: Theme.accent;
+                init => { if c.on && root.at < 0 { root.at = i; root.show-at(); } }
                 t := TouchArea { clicked => { root.picked(i); root.close(); } }
                 Label { x: 12px; width: parent.width - 40px; text: c.text; color: c.on ? Theme.accent : Theme.text; }
                 if c.on : Icon { x: parent.width - 26px; width: 14px; height: 14px; commands: "M5 12.5l4.5 4.5L19 7.5"; stroke: Theme.accent; stroke-width: 2px; }
@@ -164,10 +238,14 @@ export component Tab inherits Rectangle {
     in property <string> text;
     in property <bool> on;
     callback clicked <=> t.clicked;
+    property <bool> lit: t.has-hover || keys.lit;
     height: 36px; width: label.preferred-width + 32px; border-radius: 8px;
     background: on ? Theme.accent-deep : t.has-hover ? Theme.hover : Theme.hover.with-alpha(0);
-    animate background { duration: Theme.quick; }
+    border-width: 1px; border-color: Theme.neon(Theme.accent, lit ? 0.6 : 0);
+    drop-shadow-blur: 16px; drop-shadow-color: Theme.neon(Theme.accent, lit ? 0.4 : 0);
+    animate background, border-color, drop-shadow-color { duration: Theme.quick; }
     t := TouchArea { mouse-cursor: pointer; }
+    keys := Push { round: 8px; go => { root.clicked(); } }
     label := Label { text: root.text; color: root.on ? Theme.accent : t.has-hover ? Theme.text : Theme.muted; font-weight: root.on ? 600 : 400; }
 }
 

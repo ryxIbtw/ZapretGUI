@@ -15,6 +15,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
 use std::time::Duration;
 use zcore::control::{Control, Effect, JobDone, Notice, OffProbe, PickCheck, Picked, Seen, Sites, conclude};
+use zcore::diag::Item as Found;
 use zcore::dt::Dt;
 use zcore::flow_test::Event;
 use zcore::prefs::Prefs;
@@ -48,6 +49,8 @@ enum Answer {
 pub struct App {
     pub c: Control,
     pub diag: diag_page::State,
+    /// VPN и диагностика для письма о проблеме; None — ещё проверяются.
+    pub facts: Option<(PickCheck, Vec<Found>)>,
     waker: Waker,
     tx: Sender<Answer>,
     rx: Receiver<Answer>,
@@ -132,7 +135,7 @@ impl App {
                 Effect::CheckPick => {
                     self.send(|| Answer::PickCheck(bypass::pick_check()));
                 }
-                Effect::Pick { list, mode, flowseal, prev } => {
+                Effect::Pick { list, mode, flowseal, past, prev } => {
                     self.cancel = Arc::default();
                     let (cancel, tx, waker) = (self.cancel.clone(), self.tx.clone(), self.waker);
                     let mut on = move |e| {
@@ -140,13 +143,13 @@ impl App {
                         waker.wake();
                     };
                     self.op = Some(self.send(move || {
-                        let out = bypass::pick(&z, &list, mode, flowseal, &|| cancel.load(Ordering::Relaxed), &mut on);
+                        let out = bypass::pick(&z, &list, mode, flowseal, past, &|| cancel.load(Ordering::Relaxed), &mut on);
                         Answer::Picked(conclude(&z, out, &prev), bypass::seen(&programs))
                     }));
                 }
                 Effect::CancelPick => self.cancel.store(true, Ordering::Relaxed),
                 Effect::CheckScheduled => self.work(bypass::pick_check, |a, p| a.c.scheduled_checked(Dt::now(), &p)),
-                Effect::Probe(url) => self.work(move || bypass::probe_site(&url), |a, (ms, stop)| a.c.probed(ms, stop)),
+                Effect::Probe(url) => self.work(move || bypass::probe_site(&url), |a, (ms, stop, tun, past)| a.c.probed(ms, stop, tun.as_deref(), past)),
                 Effect::ProbeOff { url, strategy, service } => {
                     self.op = Some(self.send(move || {
                         let (p, r) = bypass::probe_off(&z, &url, &strategy, service);
@@ -265,20 +268,20 @@ impl App {
         if changed {
             self.waker.recolor(new.accent);
         }
-        let still = self.c.prefs.flag("NoAnim", false);
+        let still = self.c.prefs.flag("NoAnim", false) || !sys::animations();
         if let Some(ui) = self.window() {
             if changed {
                 look::set_theme(&ui.global::<Theme>(), &new);
             }
             ui.global::<Theme>().set_still(still);
-            look::set_scale(ui.window(), self.c.scale());
+            look::set_scale(ui.window(), self.c.scale(), Some(self.c.simple()));
         }
         if let Some(p) = self.panel() {
             if changed {
                 look::set_theme(&p.global::<Theme>(), &new);
             }
             p.global::<Theme>().set_still(still);
-            look::set_scale(p.window(), self.c.scale());
+            look::set_scale(p.window(), self.c.scale(), None);
         }
     }
 
@@ -404,7 +407,7 @@ pub fn launch(tray: &Tray, prefs: Prefs, z: Zapret, order: Order, moved: bool) {
     let (tx, rx) = channel();
     let keys = c.hotkey();
     let look = look::palette(&c.prefs);
-    let mut app = App { look, c, waker: tray.waker(), tx, rx, diag: Default::default(), op: None, cancel: Arc::default(), ui: None, panel: None };
+    let mut app = App { look, c, waker: tray.waker(), tx, rx, diag: Default::default(), facts: None, op: None, cancel: Arc::default(), ui: None, panel: None };
     app.hotkey(keys);
     app.settle();
     let pick = Task::Pick { day: String::new(), time: String::new() };
@@ -544,9 +547,9 @@ pub fn detach_panel() {
     with_app(|a| a.panel = None);
 }
 
-/// Масштаб программы в процентах.
+/// Масштаб программы в процентах, вместе с размером текста из Windows.
 pub fn scale() -> u32 {
-    APP.with_borrow(|a| a.as_ref().map_or(100, |a| a.c.scale()))
+    look::full_scale(APP.with_borrow(|a| a.as_ref().map_or(100, |a| a.c.scale())))
 }
 
 pub fn detach() {

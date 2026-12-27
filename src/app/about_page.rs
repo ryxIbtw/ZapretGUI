@@ -1,19 +1,28 @@
 //! Страница «О программе» и письмо о проблеме.
 use zcore::{lang::t, tf};
-use super::engine::{App, with_app};
+#[cfg(not(feature = "demo"))]
+use super::bypass;
+#[cfg(feature = "demo")]
+use super::demo as bypass;
+use super::engine::{App, with, with_app};
 use super::stats_page::model;
 use super::{pick_page, tray};
 use crate::{About, Faq, MainWindow};
 use slint::ComponentHandle;
+use zcore::control::Control;
 use zcore::journal::hide_profile;
 use zcore::report;
 use zcore::sys;
 
-fn faq() -> [(&'static str, &'static str); 11] {
+/// Вопрос, под которым есть кнопка помощника.
+const GAME: usize = 3;
+
+fn faq() -> [(&'static str, &'static str); 12] {
     [
     (t("Обход включён, но YouTube не открывается", "The bypass is on, but YouTube doesn't open"), t("Нажмите «Подобрать» — программа проверит все стратегии и покажет лучшую. Если не помогло, откройте «Диагностику»: часто мешают VPN, прокси, AdGuard или другой обход.", "Click Find — the app tests all strategies and shows the best one. If that doesn't help, open Diagnostics: a VPN, proxy, AdGuard or another bypass often gets in the way.")),
     (t("Что такое стратегия?", "What is a strategy?"), t("Набор настроек zapret (файл .bat в папке zapret). Разные провайдеры блокируют по-разному, поэтому у каждого работает своя стратегия.", "A set of zapret settings (a .bat file in the zapret folder). Providers block differently, so each needs its own strategy.")),
     (t("Работает YouTube, но не Discord (или наоборот)", "YouTube works but Discord doesn't (or vice versa)"), t("Попробуйте другую стратегию стрелками. Для голоса в Discord и игр включите «Игровой фильтр». Если Discord завис на подключении — «Диагностика» → «Очистить кэш Discord».", "Try another strategy with the arrows. For Discord voice and games turn on the Game filter. If Discord is stuck connecting — Diagnostics → Clear Discord cache.")),
+    (t("Игра сломалась из-за обхода?", "Did the bypass break a game?"), t("Чаще всего мешает «Игровой фильтр»: с ним через обход идут и порты игр. Реже мешает IPSet, а некоторые античиты не пускают в игру, пока обход включён. Помощник по очереди выключит лишнее, найдёт виновника и вернёт остальное как было.", "Usually it's the Game filter: with it, game ports go through the bypass too. Less often it's IPSet, and some anti-cheats don't let you in while the bypass is on. The helper turns things off one by one, finds the culprit and puts the rest back.")),
     (t("Плашка Discord зелёная, а голос не работает", "The Discord card is green but voice doesn't work"), t("Плашка проверяет сайт, чат и картинки Discord. Голосовые серверы видны только после входа в аккаунт, поэтому программа их не проверяет. Зайдите в голосовой канал: если не подключается — включите «Игровой фильтр» (режим UDP или TCP и UDP) или попробуйте другую стратегию.", "The card checks the Discord site, chat and images. Voice servers are only visible after signing in, so the app doesn't check them. Join a voice channel: if it won't connect, turn on the Game filter (UDP or TCP and UDP) or try another strategy.")),
     (t("Проверки или подбор показывают, что работает всё", "Checks or the test say everything works"), t("Скорее всего, включён VPN или прокси в режиме TUN (FlClashX, Clash, Happ и другие): проверки идут через него, а не через zapret. Выключите его на время подбора. В режиме fake-ip исключения по программам не помогают.", "Most likely a TUN-mode VPN or proxy is on (FlClashX, Clash, Happ and others): the checks go through it, not through zapret. Turn it off while testing. In fake-ip mode per-app exclusions don't help.")),
     (t("Нужен другой сайт, кроме YouTube и Discord", "I need another site, not only YouTube and Discord"), t("«Сайты и списки» → «Проверить сайт». Если он не открывается, добавьте его в «Мои домены» — он тоже пойдёт через обход.", "Sites and lists → Check a site. If it doesn't open, add it to My domains — it will go through the bypass too.")),
@@ -31,7 +40,10 @@ pub fn connect(ui: &MainWindow) {
     p.on_opened(move || {
         let Some(ui) = weak.upgrade() else { return };
         with_app(|a| {
-            ui.global::<About>().set_faq(model(faq().map(|(q, a)| Faq { q: q.into(), a: a.into() })));
+            ui.global::<About>().set_faq(model(faq().into_iter().enumerate().map(|(i, (q, a))| {
+                let button = if i == GAME { t("Найти, что мешает", "Find what's wrong") } else { "" };
+                Faq { q: q.into(), a: a.into(), button: button.into() }
+            })));
             let text = tf!("Версия {}  ·  zapret v{}  ·  GUI by ryxIbtw", "Version {}  ·  zapret v{}  ·  GUI by ryxIbtw", env!("CARGO_PKG_VERSION"), a.c.z.version());
             ui.global::<About>().set_version(text.into());
             if ui.global::<About>().get_sha().is_empty() {
@@ -43,6 +55,7 @@ pub fn connect(ui: &MainWindow) {
             }
         });
     });
+    p.on_help(|| with(Control::game_help));
     p.on_open(|i| {
         with_app(|a| {
             let root = &a.c.z.root;
@@ -67,8 +80,20 @@ pub fn connect(ui: &MainWindow) {
     p.on_report(move || {
         let Some(ui) = weak.upgrade() else { return };
         with_app(|a| {
+            a.facts = None;
             ui.global::<About>().set_details(details(a).into());
             ui.global::<About>().set_reporting(true);
+            // проверка занимает несколько секунд: окно её не ждёт
+            let (z, accepted) = (a.c.z.clone(), a.c.prefs.get_or("TunAccepted", ""));
+            a.work(
+                move || (bypass::pick_check(), bypass::diagnose(&z, &std::env::current_exe().unwrap_or_default(), &accepted)),
+                |a, facts| {
+                    a.facts = Some(facts);
+                    if let Some(ui) = a.window() {
+                        ui.global::<About>().set_details(details(a).into());
+                    }
+                },
+            );
         });
     });
     p.on_send(|what| {
@@ -92,5 +117,7 @@ pub fn connect(ui: &MainWindow) {
 /// Сведения о системе и последние записи журнала без имени пользователя.
 fn details(a: &App) -> String {
     let log = a.c.journal.read();
-    hide_profile(&tf!("{}\n\nЖурнал (последние записи):\n{}", "{}\n\nLog (latest entries):\n{}", a.c.journal_header(), log[log.len().saturating_sub(60)..].join("\n")))
+    let vpn: Vec<String> = a.facts.iter().filter_map(|(v, _)| v.tun.clone()).chain(a.c.prefs.get("TunAccepted")).collect();
+    let log = report::hide_private(&log[log.len().saturating_sub(60)..].join("\n"), &vpn, &a.c.own_services());
+    hide_profile(&tf!("{}\n{}\n\nЖурнал (последние записи):\n{log}", "{}\n{}\n\nLog (latest entries):\n{log}", a.c.journal_header(), report::health(&a.c, a.facts.as_ref())))
 }

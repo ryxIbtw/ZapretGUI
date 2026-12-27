@@ -79,13 +79,13 @@ GUI by **ryxIbtw**.
 
 **Настройки**
 - Язык: русский или английский.
-- **Оформление**: тема «Как в Windows», графитовая, светлая, чёрная, тёплая светлая или «Высокий контраст»; цвет акцента; **масштаб интерфейса** 75–125%.
+- **Оформление**: тема «Как в Windows», графитовая, светлая, чёрная, тёплая светлая или «Высокий контраст»; цвет акцента; **масштаб интерфейса** 75–150%, крупный текст Windows добавляется сам.
 - **Редактор цветов**: свой фон, карточки, текст и акцент. Окно перекрашивается сразу, а плохо видимый текст программа поправляет сама.
 - Вопросы и предупреждения показываются в стиле программы, а не стандартными окнами Windows.
 - Запуск программы с Windows сразу в трей, через планировщик, без запроса UAC.
 - Крестик сворачивает в трей или закрывает программу.
 - **Сторож** (плитка на главном экране) перезапускает обход, если `winws` упал (не больше 3 раз за 5 минут).
-- **Диагностика** проверяет BFE, прокси, VPN, AdGuard, Killer, Check Point, SmartByte, DNS, путь установки, драйвер, hosts и другие программы обхода. Найденные проблемы исправляются кнопкой, кэш Discord очищается в один клик. Кнопка «Файл hosts» сверяет его со списком Flowseal и показывает, каких строк не хватает; сам файл программа не меняет.
+- **Диагностика** проверяет BFE, прокси, VPN, AdGuard, Killer, Check Point, SmartByte, DNS, путь установки, драйвер, hosts и другие программы обхода. Найденные проблемы исправляются кнопкой, кэш Discord очищается в один клик. Кнопка «Файл hosts» сверяет его со списком Flowseal и показывает, каких строк не хватает; сам файл программа не меняет. Когда включён VPN, сайты проверяются мимо него, через сетевую карту.
 - **Fake-файлы** для Discord UDP и игрового фильтра.
 - **Обновления**: ZapretGUI обновляет сам себя из релизов этого репозитория (скачивает новый exe и перезапускается, обход при этом продолжает работать). Перед установкой сверяется контрольная сумма SHA256 из релиза. Там же включается проверка обновлений при запуске.
 - **Журнал событий**: когда обход включался и выключался, какая была стратегия, когда падал `winws` и перезапускался сторожем, результаты подбора, обновления и ошибки. Кнопка «Копировать» копирует журнал вместе со сведениями о системе — удобно, когда просите помощи.
@@ -101,7 +101,7 @@ GUI by **ryxIbtw**.
 - «Вернуть прошлую стратегию», **своя стратегия** (копия с изменёнными параметрами), проверка файлов zapret, очистка старых стратегий, возврат прошлой версии программы.
 - Диагностика проверяет часы компьютера, IPv6 и QUIC (UDP) до YouTube.
 - Статистика: карта «день недели × час», сравнение стратегий по дням, свои сервисы; сводка за неделю из трея.
-- Выключатель анимаций, цветной журнал с сохранением в файл.
+- Управление с клавиатуры (Tab, пробел, Enter), выключатель анимаций, цветной журнал с сохранением в файл.
 
 Все изменения по версиям — в [CHANGELOG.md](CHANGELOG.md). Как собрать и предложить правку — в [CONTRIBUTING.md](CONTRIBUTING.md).
 
@@ -138,7 +138,7 @@ Needs 64-bit Windows 10 or 11. Works with **zapret 2.0** (zapret2 core, `winws2.
 
 Run `ZapretGUI.exe` (administrator rights are required by WinDivert). If you don't have zapret yet, the app downloads it to a folder you choose; otherwise point it to the folder with `service.bat`.
 
-Features: a resizable window with a sidebar (Home, Strategies, Sites and lists, Statistics, Diagnostics, Event log, Settings, About), YouTube WS mode for zapret 2, dashboard main screen with a plain-language status, one-button on/off, search (Ctrl+K), live YouTube/Discord availability cards, availability statistics by day/week/month and by strategy, customizable tiles, simple mode (just the button), "what's new in zapret" after updates, one-click GitHub issue reports, tray alerts and auto-recovery when sites stop opening, favorites and notes for strategies, quick/scheduled/background tests, site checker, own service cards, profiles, hotkey and --on/--off/--toggle, pause, portable mode, automatic strategy finder, Windows autostart (service), game filter, IPSet, watchdog, built-in diagnostics with one-click fixes, fake file switcher, one-click zapret update that keeps your lists and settings, built-in list editor, event log, settings backup/restore, self-update with SHA256 verification, tray mode, graphite/light/black/warm/high-contrast themes, a color scheme editor and 75–125% UI scale, Russian/English UI.
+Features: a resizable window with a sidebar (Home, Strategies, Sites and lists, Statistics, Diagnostics, Event log, Settings, About), YouTube WS mode for zapret 2, dashboard main screen with a plain-language status, one-button on/off, search (Ctrl+K), live YouTube/Discord availability cards, availability statistics by day/week/month and by strategy, customizable tiles, simple mode (just the button), "what's new in zapret" after updates, one-click GitHub issue reports, tray alerts and auto-recovery when sites stop opening, favorites and notes for strategies, quick/scheduled/background tests, site checker, own service cards, profiles, hotkey and --on/--off/--toggle, pause, portable mode, automatic strategy finder, Windows autostart (service), game filter, IPSet, watchdog, built-in diagnostics with one-click fixes, fake file switcher, one-click zapret update that keeps your lists and settings, built-in list editor, event log, settings backup/restore, self-update with SHA256 verification, tray mode, graphite/light/black/warm/high-contrast themes, a color scheme editor and 75–150% UI scale, full keyboard control (Tab, Space, Enter), Russian/English UI.
 
 Each release ships `ZapretGUI.exe.sha256`; compare it with `Get-FileHash ZapretGUI.exe` or the About window. Since 3.1.0 every release also has a GitHub build provenance attestation: `gh attestation verify ZapretGUI.exe -R ryxIbtw/ZapretGUI`.
 

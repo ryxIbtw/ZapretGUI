@@ -1,5 +1,5 @@
 import { Theme, Label, Icon, L } from "theme.slint";
-import { Press, Pill, Link, Modal, Choice } from "widgets.slint";
+import { Press, Pill, Link, Modal, Choice, Push } from "widgets.slint";
 import { Home } from "home.slint";
 
 export struct PickCell { text: string, tone: int }
@@ -18,6 +18,8 @@ export global Pick {
     in property <int> selected;
     in property <int> quick;
     in property <string> warning;
+    // спокойное пояснение: VPN включён, но не мешает
+    in property <string> note;
     in property <bool> can-accept;
     // простой вид: «Проверить все» и «Быстро»; подробный — режимы и список
     in property <bool> details;
@@ -58,10 +60,14 @@ component Option inherits Rectangle {
     callback clicked <=> touch.clicked;
     horizontal-stretch: 1; preferred-width: 1px;
     height: 82px; border-radius: 12px;
+    property <bool> lit: (touch.has-hover && enabled) || keys.lit;
     background: on ? Theme.accent-deep : Theme.hover;
-    border-width: 1px; border-color: on ? Theme.accent : transparent;
+    border-width: 1px; border-color: on ? Theme.accent : Theme.neon(Theme.accent, lit ? 0.6 : 0);
+    drop-shadow-blur: 16px; drop-shadow-color: Theme.neon(Theme.accent, lit ? 0.35 : 0);
+    animate background, border-color, drop-shadow-color { duration: Theme.quick; }
     opacity: enabled ? 1 : 0.45;
     touch := TouchArea { enabled: root.enabled; mouse-cursor: pointer; }
+    keys := Push { enabled: root.enabled; go => { root.clicked(); } }
     VerticalLayout {
         padding: 9px; padding-left: 14px; padding-right: 10px; spacing: 2px;
         Label { text: root.title; height: 18px; }
@@ -72,10 +78,11 @@ component Option inherits Rectangle {
 component Notice inherits Rectangle {
     in property <string> text;
     in property <string> link;
+    in property <color> ink: Theme.warn;
     callback clicked <=> l.clicked;
     border-radius: 10px;
-    background: Theme.warn.mix(Theme.surface, 0.12);
-    border-width: 1px; border-color: Theme.warn.mix(Theme.surface, 0.35);
+    background: ink.mix(Theme.surface, 0.12);
+    border-width: 1px; border-color: ink.mix(Theme.surface, 0.35);
     VerticalLayout {
         padding: 10px; padding-left: 14px; spacing: 4px;
         Label { text: root.text; font-size: 13px; wrap: word-wrap; }
@@ -111,6 +118,7 @@ export component SetupBox inherits Modal {
                 hint: L.t("серверы из списка hyperion-cs; IPSet на время станет «все IP»", "servers from the hyperion-cs list; IPSet becomes “any IP” meanwhile");
             }
         }
+        if Pick.note != "" : Notice { text: Pick.note; ink: Theme.accent; }
         if Pick.warning != "" : Notice { text: Pick.warning; link: Pick.can-accept ? L.t("Исключения настроены, больше не спрашивать", "Exclusions are set, don't ask again") : ""; clicked => { Pick.accept-vpn(); } }
         if !Pick.details : HorizontalLayout {
             alignment: start; height: 20px;
@@ -132,6 +140,7 @@ export component SetupBox inherits Modal {
                     x: mod(i, 2) * area.width / 2; y: floor(i / 2) * 30px; width: area.width / 2; height: 30px; border-radius: 8px;
                     background: t.has-hover ? Theme.hover : transparent;
                     t := TouchArea { mouse-cursor: pointer; clicked => { Pick.flip(i); } }
+                    Push { round: 8px; gap: 0px; go => { Pick.flip(i); } }
                     Rectangle {
                         x: 9px; width: 16px; height: 16px; border-radius: 5px;
                         background: c.on ? Theme.accent : Theme.knob;
@@ -184,6 +193,7 @@ export component ResultsBox inherits Modal {
                         clicked => { Pick.choose(i); }
                         double-clicked => { Pick.choose(i); Pick.apply(); }
                     }
+                    Push { enabled: r.works; round: 10px; gap: 0px; go => { if r.chosen { Pick.apply(); } else { Pick.choose(i); } } }
                     ResultLine {
                         Label { width: 26px; text: r.place; font-size: 13px; color: r.tie ? Theme.accent : Theme.dim; }
                         Label { text: r.name; color: r.works ? Theme.text : Theme.dim; font-weight: i == 0 && r.works ? 600 : 400; horizontal-stretch: 1; }

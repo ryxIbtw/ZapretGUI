@@ -2,6 +2,7 @@
 //!  • обычный режим — сайты из utils\targets.txt, для каждого curl HTTP/1.1, TLS 1.2, TLS 1.3 (таймаут 4 с) и пинг;
 //!  • режим DPI — серверы из списка hyperion-cs/dpi-checkers, POST 64 КБ, признак обрыва на 16–20 КБ.
 //!    На это время IPSet переключается в «все IP» (те же файлы, что у скрипта Flowseal).
+use super::direct::Way;
 use super::net::{self, APP};
 use super::net_check::{host_of, speed_sample};
 use super::pick::PickResult;
@@ -177,6 +178,20 @@ pub struct CurlResult {
     pub err: String,
 }
 
+/// Проверка сайта: если есть дорога мимо VPN — с адреса сетевой карты и по адресам сайта, которые узнали через неё.
+fn curl_site(way: &Way, url: &str, args: &str, timeout: u64) -> CurlResult {
+    let Some(d) = way else { return run_curl(args, timeout) };
+    let host = host_of(url);
+    let port = url.split_once(host).and_then(|(_, tail)| tail.strip_prefix(':')).map(|p| p.split('/').next().unwrap_or(p));
+    let port = port.unwrap_or(if url.starts_with("http:") { "80" } else { "443" });
+    let ips = d.lookup(host).unwrap_or_default();
+    if ips.is_empty() {
+        return CurlResult { code: 6, out: String::new(), err: "Could not resolve host".into() };
+    }
+    let ips: Vec<String> = ips.iter().take(3).map(ToString::to_string).collect();
+    run_curl(&format!("--interface {} --resolve \"{host}:{port}:{}\" {args}", d.ip(), ips.join(",")), timeout)
+}
+
 fn run_curl(args: &str, timeout: u64) -> CurlResult {
     // мимо системного прокси, как в тесте Flowseal: проверяется именно zapret
     let p = Command::new(curl_path())
@@ -239,8 +254,11 @@ pub fn judge(r: &CurlResult) -> Verdict {
 }
 
 /// Ответ на пинг в мс; None — не ответил за секунду.
-pub fn ping(host: &str) -> Option<u32> {
-    let ip = (host, 0).to_socket_addrs().ok()?.find_map(|a| if let IpAddr::V4(ip) = a.ip() { Some(ip) } else { None })?;
+pub fn ping(host: &str, way: &Way) -> Option<u32> {
+    let ip = match way {
+        Some(d) => *d.lookup(host).ok()?.first()?,
+        None => (host, 0).to_socket_addrs().ok()?.find_map(|a| if let IpAddr::V4(ip) = a.ip() { Some(ip) } else { None })?,
+    };
     unsafe {
         let h = IcmpCreateFile();
         if h == INVALID_HANDLE_VALUE {
@@ -248,7 +266,11 @@ pub fn ping(host: &str) -> Option<u32> {
         }
         let data = [b'a'; 32];
         let mut reply = [0u64; 32];
-        let n = IcmpSendEcho(h, u32::from_ne_bytes(ip.octets()), data.as_ptr().cast(), 32, std::ptr::null(), reply.as_mut_ptr().cast(), 256, 1000);
+        let (none, to, data, answer) = (std::ptr::null(), u32::from_ne_bytes(ip.octets()), data.as_ptr().cast(), reply.as_mut_ptr().cast());
+        let n = match way {
+            Some(d) => IcmpSendEcho2Ex(h, std::ptr::null_mut(), None, none, u32::from_ne_bytes(d.ip().octets()), to, data, 32, none.cast(), answer, 256, 1000),
+            None => IcmpSendEcho(h, to, data, 32, none.cast(), answer, 256, 1000),
+        };
         IcmpCloseHandle(h);
         let r = &*reply.as_ptr().cast::<ICMP_ECHO_REPLY>();
         (n > 0 && r.Status == IP_SUCCESS).then_some(r.RoundTripTime)
@@ -261,7 +283,7 @@ fn threads() -> usize {
 
 // ---------- обычный режим ----------
 
-pub fn run_standard(name: &str, targets: &[Target], cancelled: Cancel) -> PickResult {
+pub fn run_standard(name: &str, targets: &[Target], way: &Way, cancelled: Cancel) -> PickResult {
     let curl = curl_available();
     let all = sys::parallel(targets, threads(), |t| {
         let mut v = Vec::new();
@@ -275,22 +297,22 @@ pub fn run_standard(name: &str, targets: &[Target], cancelled: Cancel) -> PickRe
                         "-I -s -m {STD_TIMEOUT} --connect-timeout 2 -o NUL -w %{{http_code}} --show-error {args} \"{}\"",
                         url.replace('"', "%22")
                     );
-                    let mut r = run_curl(&args, STD_TIMEOUT);
+                    let mut r = curl_site(way, url, &args, STD_TIMEOUT);
                     // YouTube WS (zapret 2) нарочно сбрасывает первое соединение с серверами видео, браузер просто повторяет запрос.
                     // Так же и здесь: иначе то одна, то другая стратегия случайно теряет балл на googlevideo.com.
                     if r.code != 0 && !cancelled() && host_of(url).to_lowercase().ends_with("googlevideo.com") {
-                        r = run_curl(&args, STD_TIMEOUT);
+                        r = curl_site(way, url, &args, STD_TIMEOUT);
                     }
                     v.push((label, judge(&r)));
                 }
             }
             Some(url) if !cancelled() => {
-                let ok = net::probe(url, Duration::from_secs(STD_TIMEOUT)).is_some();
+                let ok = net::probe(url, Duration::from_secs(STD_TIMEOUT), way).is_some();
                 v.push(("HTTPS", if ok { Verdict::Ok } else { Verdict::Error }));
             }
             _ => {}
         }
-        (v, if cancelled() || t.ping.is_empty() { None } else { ping(&t.ping) })
+        (v, if cancelled() || t.ping.is_empty() { None } else { ping(&t.ping, way) })
     });
     let mut r = PickResult { name: name.into(), mode: Mode::Standard.name().into(), ..Default::default() };
     for (t, (tests, ping)) in targets.iter().zip(&all) {
@@ -368,7 +390,7 @@ pub fn judge_dpi(r: &CurlResult) -> (DpiStatus, String) {
     (status, format!("code={code}  up={} KB  down={} KB  time={time}s  status={word}", kb(up), kb(down)))
 }
 
-fn run_dpi(name: &str, targets: &[DpiTarget], payload: &Path, cancelled: Cancel) -> PickResult {
+fn run_dpi(name: &str, targets: &[DpiTarget], payload: &Path, way: &Way, cancelled: Cancel) -> PickResult {
     let all = sys::parallel(targets, threads(), |t| {
         let mut v = Vec::new();
         for (label, args) in TESTS {
@@ -382,7 +404,7 @@ fn run_dpi(name: &str, targets: &[DpiTarget], payload: &Path, cancelled: Cancel)
                 payload.display(),
                 t.host.replace('"', "")
             );
-            v.push((label, judge_dpi(&run_curl(&args, DPI_TIMEOUT))));
+            v.push((label, judge_dpi(&curl_site(way, &format!("https://{}", t.host), &args, DPI_TIMEOUT))));
         }
         v
     });
@@ -466,6 +488,8 @@ pub struct Outcome {
     pub error: Option<String>,
     /// Отчёт теста Flowseal.
     pub report: Option<PathBuf>,
+    /// Проверки шли мимо VPN.
+    pub past: bool,
 }
 
 /// Чем включать и выключать обход; в тестах — поддельные.
@@ -477,20 +501,21 @@ pub struct Bypass<'a> {
 }
 
 /// Встроенный подбор: включает стратегии по очереди и проверяет каждую. После него обход выключен: выбор за человеком.
-pub fn pick(z: &Zapret, list: &[String], mode: Mode, cancelled: Cancel, on: &mut dyn FnMut(Event)) -> Outcome {
+pub fn pick(z: &Zapret, list: &[String], mode: Mode, way: &Way, cancelled: Cancel, on: &mut dyn FnMut(Event)) -> Outcome {
     let mut start = |s: &str| winws::start(z, s, false).map(drop);
     let mut stop = winws::stop;
     let bypass = Bypass { start: &mut start, stop: &mut stop, retry: Duration::from_secs(2) };
     if mode == Mode::Standard {
         let targets = load_targets(z);
-        return pick_with(list, mode, bypass, cancelled, on, |name| {
-            let mut r = run_standard(name, &targets, cancelled);
+        let out = pick_with(list, mode, bypass, cancelled, on, |name| {
+            let mut r = run_standard(name, &targets, way, cancelled);
             // скорость решает только среди равных по проверкам и только если разница заметная (pick::rank)
             if r.ok > 0 && !cancelled() {
-                r.speed_kbps = speed_sample(cancelled);
+                r.speed_kbps = speed_sample(way, cancelled);
             }
             r
         });
+        return Outcome { past: way.is_some(), ..out };
     }
     on(Event::LoadingServers);
     let targets = load_dpi_suite();
@@ -504,14 +529,14 @@ pub fn pick(z: &Zapret, list: &[String], mode: Mode, cancelled: Cancel, on: &mut
     };
     let switched = switch_ipset_to_any(z);
     let out = match &switched {
-        Ok(_) => pick_with(list, mode, bypass, cancelled, on, |name| run_dpi(name, &targets, &payload, cancelled)),
+        Ok(_) => pick_with(list, mode, bypass, cancelled, on, |name| run_dpi(name, &targets, &payload, way, cancelled)),
         Err(e) => fail(e.to_string()),
     };
     if !matches!(switched, Ok(false)) {
         restore_leftover_ipset(z);
     }
     let _ = fs::remove_file(payload);
-    out
+    Outcome { past: way.is_some(), ..out }
 }
 
 pub fn pick_with(

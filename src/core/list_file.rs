@@ -177,7 +177,7 @@ fn is_domain(s: &str) -> bool {
 }
 
 /// Кириллица и другие буквы — в вид xn--…, как это делает Windows.
-fn to_ascii(s: &str) -> Option<String> {
+pub(crate) fn to_ascii(s: &str) -> Option<String> {
     if s.is_ascii() {
         // метка домена — не длиннее 63 знаков
         return (!s.is_empty() && s.len() <= 255 && s.split('.').all(|l| (1..=63).contains(&l.len()))).then(|| s.into());

@@ -3,8 +3,9 @@ use zcore::lang::t;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use zcore::control::{self, Job, JobDone, OffProbe, PickCheck, Seen, Sites, Target, restore};
+use zcore::direct::{self, Way};
 use zcore::flow_test::{self, Event, Mode, Outcome};
-use zcore::net::{Stop, probe, where_stopped};
+use zcore::net::{self, Stop, probe};
 use zcore::task::Task;
 use zcore::update::{self, Release, Updated};
 use zcore::zapret::Zapret;
@@ -40,17 +41,39 @@ pub fn stop() {
 }
 
 pub fn check(own: &[String], node: impl FnOnce(&str) + Send + 'static) -> Sites {
-    net_check::refresh_video_node(node);
+    let way = direct::way();
+    net_check::refresh_video_node(&way, node);
+    if way.is_some() {
+        let s = check_by(&way, own);
+        if s.net {
+            return Sites { past: true, ..s };
+        }
+        // напрямую не открылось совсем ничего: VPN никого не пускает мимо себя или интернета нет
+    }
     let before = diag::fake_ip();
+    let s = check_by(&None, own);
+    // VPN могли включить посреди проверки
+    Sites { fake: before.or_else(diag::fake_ip), ..s }
+}
+
+fn check_by(way: &Way, own: &[String]) -> Sites {
     let (c, own) = std::thread::scope(|s| {
-        let own = s.spawn(|| net_check::probe_all(own, Duration::from_secs(5)));
-        (net_check::run_checked(Duration::from_secs(5)), own.join().unwrap_or_default())
+        let own = s.spawn(|| net_check::probe_all(own, Duration::from_secs(5), way));
+        (net_check::run_checked(Duration::from_secs(5), way), own.join().unwrap_or_default())
     });
     // не открылось ничего — может, пропал весь интернет, а не обход
     let net = c.ms.iter().any(Option::is_some)
-        || ["http://www.msftconnecttest.com/connecttest.txt", "https://ya.ru"].iter().any(|u| probe(u, Duration::from_secs(4)).is_some());
-    // VPN могли включить посреди проверки
-    Sites { ms: c.ms, fails: c.fails, net, fake: before.or_else(diag::fake_ip), own }
+        || ["http://www.msftconnecttest.com/connecttest.txt", "https://ya.ru"].iter().any(|u| probe(u, Duration::from_secs(4), way).is_some());
+    Sites { ms: c.ms, fails: c.fails, net, own, ..Default::default() }
+}
+
+/// Дорога мимо VPN, если она на самом деле есть.
+fn past_vpn() -> Way {
+    direct::way().filter(|d| d.works())
+}
+
+pub fn running_programs() -> Vec<(String, String)> {
+    zcore::sys::window_programs()
 }
 
 pub fn first_problem(z: &Zapret, app: &std::path::Path, accepted_vpn: &str) -> Option<(String, String)> {
@@ -59,12 +82,16 @@ pub fn first_problem(z: &Zapret, app: &std::path::Path, accepted_vpn: &str) -> O
 }
 
 pub fn pick_check() -> PickCheck {
-    PickCheck { curl: flow_test::curl_available(), tun: diag::tunnel_vpn(), fake: diag::fake_ip() }
+    PickCheck { curl: flow_test::curl_available(), tun: diag::tunnel_vpn(), fake: diag::fake_ip(), past: past_vpn().is_some() }
 }
 
-pub fn pick(z: &Zapret, list: &[String], mode: Mode, flowseal: bool, cancelled: flow_test::Cancel, on: &mut dyn FnMut(Event)) -> Outcome {
+pub fn pick(z: &Zapret, list: &[String], mode: Mode, flowseal: bool, past: bool, cancelled: flow_test::Cancel, on: &mut dyn FnMut(Event)) -> Outcome {
     flow_test::restore_leftover_ipset(z); // прошлый подбор DPI могли прервать
-    if flowseal { flow_test::pick_flowseal(z, list, mode, cancelled, on) } else { flow_test::pick(z, list, mode, cancelled, on) }
+    if flowseal {
+        return flow_test::pick_flowseal(z, list, mode, cancelled, on);
+    }
+    let way = if past { direct::way() } else { None };
+    flow_test::pick(z, list, mode, &way, cancelled, on)
 }
 
 pub fn diagnose(z: &Zapret, app: &std::path::Path, accepted_vpn: &str) -> Vec<diag::Item> {
@@ -85,7 +112,7 @@ pub fn open_hosts() -> bool {
 }
 
 pub fn speed() -> Option<f64> {
-    net_check::youtube_speed()
+    net_check::youtube_speed(&past_vpn())
 }
 
 pub fn clear_discord() -> usize {
@@ -93,10 +120,21 @@ pub fn clear_discord() -> usize {
     appdata.map_or(0, |dir| diag::clear_discord_cache(&dir, diag::close_program))
 }
 
-/// Не открылся — ещё и где остановился.
-pub fn probe_site(url: &str) -> (Option<u32>, Option<Stop>) {
-    let ms = probe(url, Duration::from_secs(8));
-    (ms, if ms.is_none() { where_stopped(url, Duration::from_secs(4)) } else { None })
+/// Не открылся — ещё и где остановился. Третий ответ — какой VPN работает, четвёртый — прошла ли проверка мимо него.
+pub fn probe_site(url: &str) -> (Option<u32>, Option<Stop>, Option<String>, bool) {
+    let probe = |way: &Way| net::probe_site(url, Duration::from_secs(8), Duration::from_secs(4), way);
+    let way = direct::way();
+    if let Some(d) = &way {
+        let (ms, stop) = probe(&way);
+        if ms.is_some() || d.works() {
+            return (ms, stop, None, true);
+        }
+    }
+    std::thread::scope(|s| {
+        let tun = s.spawn(diag::tunnel_vpn);
+        let (ms, stop) = probe(&None);
+        (ms, stop, tun.join().ok().flatten(), false)
+    })
 }
 
 /// Проверяет сайт с ненадолго выключенным обходом.
@@ -105,8 +143,9 @@ pub fn probe_off(z: &Zapret, url: &str, strategy: &str, service: bool) -> (OffPr
     if let Err(e) = winws::ready(z, strategy) {
         return (OffProbe::default(), Err(e));
     }
-    let vpn = diag::tunnel_vpn();
-    let probe = || probe(url, Duration::from_secs(6));
+    let way = past_vpn();
+    let vpn = if way.is_some() { None } else { diag::tunnel_vpn() };
+    let probe = || net::probe_any(url, Duration::from_secs(6), &way).ok();
     let (r, started) = control::probe_off(stop, || start(z, strategy, service), probe, Duration::from_secs(3));
     (OffProbe { vpn, ..r }, started)
 }
@@ -143,21 +182,25 @@ pub fn find_release(target: Target) -> Result<Release, String> {
 }
 
 pub fn job(z: &Zapret, job: Job, cancelled: update::Cancel) -> JobDone {
-    let failed = |error| JobDone { zapret: Updated { error, ..Default::default() }, no_sum: false };
+    let failed = |error| JobDone { zapret: Updated { error, ..Default::default() }, ..Default::default() };
     match job {
         // без контрольной суммы сюда доходит только то, с чем согласился человек
         Job::App(r) => failed(exe().and_then(|exe| update::install_app(&exe, &update::download(&r, true, cancelled)?)).err()),
         Job::Zapret(r, on) => match update::prepare(&z.root, &r, true, cancelled) {
-            Ok(p) => JobDone { zapret: update::run(z, p, on, stop, |name, service| start(z, name, service)), no_sum: false },
+            Ok(p) => JobDone { zapret: update::run(z, p, on, stop, |name, service| start(z, name, service)), ..Default::default() },
             Err(e) => failed(Some(e)),
         },
         Job::Restore(blind) => restore(&z.root, blind, cancelled),
         Job::Remove => {
             stop();
             let pick = Task::Pick { day: String::new(), time: String::new() };
-            let tasks = [Task::Logon, pick].iter().find_map(|t| set_task(t, false).err());
-            let left = winws::service_installed().then(|| t("Служба zapret не удалилась", "The zapret service was not removed").to_string());
-            failed(left.or(tasks).or_else(|| exe().and_then(|e| shell::remove_shortcuts(&e)).err()))
+            let tasks: Vec<String> = [Task::Logon, pick].iter().filter_map(|t| set_task(t, false).err()).collect();
+            let service = winws::service_installed().then(|| t("Служба zapret не удалилась", "The zapret service was not removed").to_string());
+            if let Some(e) = service.or(tasks.into_iter().next()) {
+                return failed(Some(e));
+            }
+            // оставшийся ярлык не мешает: о нём программа скажет, а остальное удалит
+            JobDone { left: exe().map(|e| shell::remove_shortcuts(&e)).unwrap_or_default(), ..Default::default() }
         }
     }
 }

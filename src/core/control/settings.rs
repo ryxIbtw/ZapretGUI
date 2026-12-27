@@ -20,6 +20,7 @@ pub enum Setting {
     ScheduleTime,
     IpsetAuto,
     GameQuiet,
+    PastVpn,
     GamePorts,
     FakeDiscord,
     FakeGame,
@@ -48,6 +49,8 @@ pub enum Setting {
     Actions,
     /// Редактор цветов.
     Scheme,
+    /// «Дополнительно»: показать или спрятать редкие настройки.
+    More,
 }
 
 impl Setting {
@@ -62,6 +65,10 @@ impl Setting {
             Setting::AutoFix => t(
                 "Если YouTube или Discord не открываются 5 минут подряд, программа сама пробует другие стратегии (сначала избранные), пока не заработает.",
                 "If YouTube or Discord don't open for 5 minutes, the app tries other strategies (favorites first) until one works.",
+            ),
+            Setting::PastVpn => t(
+                "Когда включён VPN, сайты открываются через него, и не видно, работает ли обход. Поэтому программа проверяет их напрямую, через сетевую карту. Провайдер видит эти проверки, как и без VPN. Сам VPN не меняется.",
+                "When a VPN is on, sites open through it, so you can't tell whether the bypass works. The app therefore checks them directly, through the network card. Your provider sees these checks, as it would without the VPN. The VPN itself is not changed.",
             ),
             Setting::Portable => t(
                 "Настройки, журнал и статистика хранятся рядом с программой, а не в реестре и папке пользователя. Удобно для флешки.",
@@ -213,10 +220,21 @@ pub fn hotkey_text(mods: u32, vk: u32) -> String {
     format!("{}{}{}{}{}", part(2, "Ctrl+"), part(1, "Alt+"), part(4, "Shift+"), part(8, "Win+"), key_name(vk).unwrap_or_else(|| format!("#{vk}")))
 }
 
+/// Строка, за которой спрятаны редкие настройки.
+pub(super) fn more_row(hint: &str, open: bool) -> Row {
+    Row { id: Setting::More, name: t("Дополнительно", "Advanced"), hint: hint.into(), look: Look::Button(if open { t("скрыть", "hide") } else { t("показать", "show") }.into()) }
+}
+
 impl Control {
     // ---------- что показать ----------
 
+    /// Строки вкладки; редкие — только когда открыто «Дополнительно».
     pub fn settings(&self, tab: usize) -> Vec<Row> {
+        self.rows(tab, self.more)
+    }
+
+    /// more — вместе с редкими настройками.
+    pub(super) fn rows(&self, tab: usize, more: bool) -> Vec<Row> {
         let tiles = self.tiles();
         let mut v = Vec::new();
         let mut add = |id, name, hint: &str, look| v.push(Row { id, name, hint: hint.into(), look });
@@ -253,11 +271,18 @@ impl Control {
                 }
                 add(Setting::AutoFix, t("Автовосстановление", "Auto-recovery"), t("сайты не открываются 5 минут — пробовать другие стратегии", "if sites don't open for 5 minutes, try other strategies"), on("AutoFix", false));
                 add(Setting::Schedule, t("Подбор по расписанию", "Scheduled test"), t("быстрый подбор; лучшая стратегия применится сама", "a quick test; the best strategy is applied by itself"), Look::Switch(self.scheduled));
-                let day = DAYS.iter().position(|d| *d == self.schedule_day()).unwrap_or(7);
-                let days = DAY_NAMES.iter().enumerate().map(|(i, d)| (d.get().to_string(), i == day)).collect();
-                add(Setting::ScheduleDay, t("День подбора", "Test day"), t("когда компьютер включён", "when the PC is on"), Look::Choice(DAY_NAMES[day].get().into(), days));
-                add(Setting::ScheduleTime, t("Время подбора", "Test time"), t("лучше ночью: интернет ненадолго прерывается", "better at night: the connection drops briefly"), Look::Button(self.schedule_time()));
+                // без расписания день и время ни на что не влияют
+                if self.scheduled {
+                    let day = DAYS.iter().position(|d| *d == self.schedule_day()).unwrap_or(7);
+                    let days = DAY_NAMES.iter().enumerate().map(|(i, d)| (d.get().to_string(), i == day)).collect();
+                    add(Setting::ScheduleDay, t("День подбора", "Test day"), t("когда компьютер включён", "when the PC is on"), Look::Choice(DAY_NAMES[day].get().into(), days));
+                    add(Setting::ScheduleTime, t("Время подбора", "Test time"), t("лучше ночью: интернет ненадолго прерывается", "better at night: the connection drops briefly"), Look::Button(self.schedule_time()));
+                }
                 add(Setting::IpsetAuto, t("Обновлять IPSet раз в неделю", "Update IPSet weekly"), t("список адресов скачается сам", "the address list downloads by itself"), on("IpsetAuto", false));
+                let row = more_row(t("VPN, игры, порты и fake-файлы", "VPN, games, ports and fake files"), self.more);
+                add(row.id, row.name, &row.hint, row.look);
+                if !more { return v }
+                add(Setting::PastVpn, t("Проверять мимо VPN", "Check past the VPN"), t("плашки и подбор не ошибаются, когда включён VPN", "the cards and the test stay right with a VPN on"), on("CheckPastVpn", true));
                 add(Setting::GameQuiet, t("Тишина в играх", "Quiet in games"), t("не проверять сайты в полноэкранной игре", "don't check sites during a fullscreen game"), on("GameQuiet", true));
                 let g = self.z.game();
                 add(Setting::GamePorts, t("Порты игрового фильтра", "Game filter ports"), t("менять, только если игре нужны другие", "change only if a game needs others"), Look::Button(format!("TCP {}, UDP {}", g.tcp, g.udp)));
@@ -267,7 +292,7 @@ impl Control {
                     if !all.is_empty() { add(id, name, t("обманные пакеты; менять, если нет подключения", "decoy packets; change if there is no connection"), Look::Choice(cur.unwrap_or(t("свой", "own").into()), all)) }
                 }
             }
-            3 => return self.upkeep_rows(),
+            3 => return self.upkeep_rows(more),
             _ => {
                 let langs = vec![("Русский".to_string(), !crate::lang::is_en()), ("English".to_string(), crate::lang::is_en())];
                 add(Setting::Lang, t("Язык", "Language"), t("по умолчанию — как в Windows", "same as Windows by default"), Look::Choice(t("Русский", "English").into(), langs));
@@ -278,7 +303,7 @@ impl Control {
                 if !own { add(Setting::Accent, t("Цвет", "Color"), t("кнопки и переключатели", "buttons and switches"), pick_one(&ACCENTS, &self.prefs.get_or("Accent", "auto"))); }
                 add(Setting::Scheme, t("Редактор цветов", "Color editor"), t("свой фон, карточки, текст и акцент", "your own background, cards, text and accent"), Look::Button(if own { t("своя схема", "custom scheme").into() } else { String::new() }));
                 let scale = self.scale();
-                add(Setting::Scale, t("Масштаб", "Scale"), t("размер текста и кнопок", "size of text and buttons"), Look::Choice(format!("{scale}%"), theme::SCALES.iter().map(|s| (format!("{s}%"), *s == scale)).collect()));
+                add(Setting::Scale, t("Масштаб", "Scale"), t("текст и кнопки; крупный текст Windows добавляется сам", "text and buttons; Windows text size is added by itself"), Look::Choice(format!("{scale}%"), theme::SCALES.iter().map(|s| (format!("{s}%"), *s == scale)).collect()));
                 add(Setting::NoAnim, t("Без анимаций", "No animations"), t("всё переключается сразу", "everything switches instantly"), on("NoAnim", false));
                 if self.simple() {
                     return v;
@@ -333,6 +358,10 @@ impl Control {
             Setting::Notify => drop(flip("NotifyBroken", true)),
             Setting::Weekly => drop(flip("WeeklySummary", true)),
             Setting::GameQuiet => drop(flip("GameQuiet", true)),
+            Setting::PastVpn => {
+                direct::set_on(flip("CheckPastVpn", true));
+                self.check_now();
+            }
             Setting::IpsetAuto => {
                 flip("IpsetAuto", false);
                 self.ipset_at = None;
@@ -349,6 +378,7 @@ impl Control {
                 self.out.push(Effect::Look);
             }
             Setting::Simple => self.set_simple(!self.simple()),
+            Setting::More => self.more = !self.more,
             Setting::AutoZapret => drop(flip("ZapretAutoUpdate", false)),
             Setting::AutoApp => drop(flip("GuiAutoUpdate", false)),
             Setting::Schedule => self.set_task(self.pick_task(), !self.scheduled),
@@ -356,7 +386,7 @@ impl Control {
             Setting::Profiles => self.open_editor(EditKind::Profiles),
             Setting::Apps => self.open_editor(EditKind::Apps),
             Setting::Services => self.open_editor(EditKind::Services),
-            Setting::Verify => self.verify_files(),
+            Setting::Verify => drop(self.verify_files()),
             Setting::Hotkey => {
                 let (m, k) = self.hotkey_keys();
                 self.ask(Ask::Hotkey, t("Горячая клавиша", "Hotkey"), t("Нажмите сочетание, например Ctrl+Alt+Z или Ctrl+Shift+F9.", "Press a shortcut, e.g. Ctrl+Alt+Z or Ctrl+Shift+F9."), &[""], [hotkey_text(m, k)].into());
@@ -612,18 +642,18 @@ impl Control {
 
     /// Планировщик разбудил программу: сначала узнать, не мешает ли VPN.
     pub fn scheduled_pick(&mut self) {
-        if self.busy() || self.setup.is_some() {
+        if self.busy() || self.helping() || self.setup.is_some() {
             return self.log(t("Подбор по расписанию пропущен: программа занята", "Scheduled test skipped: the app is busy"));
         }
         self.out.push(Effect::CheckScheduled);
     }
 
     pub fn scheduled_checked(&mut self, now: Dt, check: &PickCheck) {
-        if self.busy() || self.setup.is_some() {
+        if self.busy() || self.helping() || self.setup.is_some() {
             return self.log(t("Подбор по расписанию пропущен: программа занята", "Scheduled test skipped: the app is busy"));
         }
         let tun = check.tun.as_ref().filter(|n| **n != self.prefs.get_or("TunAccepted", ""));
-        if let Some(vpn) = check.fake.as_ref().or(tun) {
+        if let Some(vpn) = check.fake.as_ref().or(tun).filter(|_| !check.past) {
             return self.log(format!(
                 "{}{vpn}{}",
                 t("Подбор по расписанию пропущен: работает VPN (", "Scheduled test skipped: a VPN is running ("),
@@ -642,7 +672,7 @@ impl Control {
             list.insert(0, self.selected.clone()); // текущая — для сравнения
         }
         self.log(format!("{}{}", t("Подбор по расписанию: ", "Scheduled test: "), list.join(", ")));
-        self.begin_pick(list, Mode::Standard, false, true);
+        self.begin_pick(list, Mode::Standard, false, check.past, true);
     }
 
     /// Лучшая применяется, только если она и правда лучше текущей.

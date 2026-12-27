@@ -1,5 +1,6 @@
 //! Открываются ли YouTube и Discord и с какой скоростью идёт YouTube.
-use super::net::{BROWSER, Client, download, probe, within};
+use super::direct::Way;
+use super::net::{BROWSER, Client, download_by, probe, within};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -66,7 +67,7 @@ pub fn find_video_node(html: &str) -> Option<&str> {
 
 /// В фоне узнаёт сервер видео, если он неизвестен или устарел (раз в 6 часов; после неудачи — через 30 минут).
 /// found вызывается, когда сервер сменился.
-pub fn refresh_video_node(found: impl FnOnce(&str) + Send + 'static) {
+pub fn refresh_video_node(way: &Way, found: impl FnOnce(&str) + Send + 'static) {
     let fresh = |t: Option<Instant>, min: u64| t.is_some_and(|t| t.elapsed() < Duration::from_secs(min * 60));
     let mut n = node();
     if fresh(n.found, 6 * 60) || fresh(n.tried, 30) {
@@ -74,10 +75,11 @@ pub fn refresh_video_node(found: impl FnOnce(&str) + Send + 'static) {
     }
     n.tried = Some(Instant::now());
     drop(n);
+    let way = way.clone();
     std::thread::spawn(move || {
-        let page = download(WATCH, BROWSER, "Accept-Language: ru,en;q=0.8", Duration::from_secs(15), MAX_BODY);
+        let page = download_by(&way, WATCH, BROWSER, "Accept-Language: ru,en;q=0.8", Duration::from_secs(15), MAX_BODY);
         let Some(host) = page.ok().and_then(|p| find_video_node(&p).map(str::to_string)) else { return };
-        if probe(&node_url(&host), Duration::from_secs(5)).is_none() {
+        if probe(&node_url(&host), Duration::from_secs(5), &way).is_none() {
             return;
         }
         let mut n = node();
@@ -91,9 +93,9 @@ pub fn refresh_video_node(found: impl FnOnce(&str) + Send + 'static) {
 }
 
 /// Проверяет адреса одновременно. Время ответа в мс, None — не открылся.
-pub fn probe_all(urls: &[String], limit: Duration) -> Vec<Option<u32>> {
+pub fn probe_all(urls: &[String], limit: Duration, way: &Way) -> Vec<Option<u32>> {
     std::thread::scope(|s| {
-        let all: Vec<_> = urls.iter().map(|u| s.spawn(move || probe(u, limit))).collect();
+        let all: Vec<_> = urls.iter().map(|u| s.spawn(move || probe(u, limit, way))).collect();
         all.into_iter().map(|h| h.join().ok().flatten()).collect()
     })
 }
@@ -106,8 +108,8 @@ pub struct Checked {
 }
 
 /// Проверка с перепроверкой: одиночный тайм-аут не считается сбоем.
-pub fn run_checked(limit: Duration) -> Checked {
-    check_with(&urls(), |u| probe_all(u, limit), Duration::from_secs(1))
+pub fn run_checked(limit: Duration, way: &Way) -> Checked {
+    check_with(&urls(), |u| probe_all(u, limit, way), Duration::from_secs(1))
 }
 
 pub fn check_with(urls: &[String], probe: impl Fn(&[String]) -> Vec<Option<u32>>, pause: Duration) -> Checked {
@@ -134,9 +136,9 @@ pub fn host_of(url: &str) -> &str {
 
 /// Скорость для подбора, КБ/с; 0 — замер не удался. Всё идёт по одному соединению: первая картинка прогревает его,
 /// остальные показывают чистую скорость. Не вышло — середина из трёх отдельных замеров.
-pub fn speed_sample(cancelled: &(dyn Fn() -> bool + Sync)) -> f64 {
-    let one = speed_one_connection(cancelled).unwrap_or(0.0);
-    if one > 0.0 || cancelled() { one } else { speed_separate(cancelled) }
+pub fn speed_sample(way: &Way, cancelled: &(dyn Fn() -> bool + Sync)) -> f64 {
+    let one = speed_one_connection(way, cancelled).unwrap_or(0.0);
+    if one > 0.0 || cancelled() { one } else { speed_separate(way, cancelled) }
 }
 
 /// Скачивает картинку и возвращает её размер. Коды ошибок — неудача: страница ошибки скорости не показывает.
@@ -145,9 +147,9 @@ fn fetch(c: &Client, url: &str) -> Option<usize> {
     if r.status >= 400 { None } else { r.body(MAX_BODY).ok().map(|b| b.len()) }
 }
 
-fn speed_one_connection(cancelled: &dyn Fn() -> bool) -> Option<f64> {
+fn speed_one_connection(way: &Way, cancelled: &dyn Fn() -> bool) -> Option<f64> {
     let limit = Duration::from_secs(8);
-    let mut client = Client::new(BROWSER, limit).ok()?;
+    let mut client = Client::by(way, BROWSER, limit).ok()?;
     client.keep_alive = true;
     let mut client = Some(client);
     let mut get = |url: &'static str| -> Option<usize> {
@@ -166,14 +168,14 @@ fn speed_one_connection(cancelled: &dyn Fn() -> bool) -> Option<f64> {
     (total >= 64 * 1024).then_some(speed)
 }
 
-fn speed_separate(cancelled: &dyn Fn() -> bool) -> f64 {
+fn speed_separate(way: &Way, cancelled: &dyn Fn() -> bool) -> f64 {
     let limit = Duration::from_secs(8);
     let mut v = Vec::new();
     for u in SPEED {
         if cancelled() {
             return 0.0;
         }
-        v.extend(speed_kbps(u, limit).or_else(|| speed_kbps(u, limit)));
+        v.extend(speed_kbps(u, limit, way).or_else(|| speed_kbps(u, limit, way)));
     }
     v.sort_by(f64::total_cmp);
     match v[..] {
@@ -184,17 +186,17 @@ fn speed_separate(cancelled: &dyn Fn() -> bool) -> f64 {
 }
 
 /// Скорость скачивания одного файла новым соединением, КБ/с.
-pub fn speed_kbps(url: &str, limit: Duration) -> Option<f64> {
-    let url = url.to_string();
+pub fn speed_kbps(url: &str, limit: Duration, way: &Way) -> Option<f64> {
+    let (url, way) = (url.to_string(), way.clone());
     let start = Instant::now();
-    let n = within(limit * 2, move || fetch(&Client::new(BROWSER, limit).ok()?, &url))?;
+    let n = within(limit * 2, move || fetch(&Client::by(&way, BROWSER, limit).ok()?, &url))?;
     (n >= 1024).then(|| n as f64 / 1024.0 / start.elapsed().as_secs_f64().max(0.001))
 }
 
 /// Скорость с серверов YouTube по нескольким картинкам, КБ/с; None — не ответили.
-pub fn youtube_speed() -> Option<f64> {
+pub fn youtube_speed(way: &Way) -> Option<f64> {
     const IDS: [&str; 6] = ["dQw4w9WgXcQ", "jNQXAC9IVRw", "9bZkp7q19f0", "kJQP7kiw5Fk", "OPf0YbXqDm0", "RgKAFK5djSk"];
-    let one = |id: &str| speed_kbps(&format!("https://i.ytimg.com/vi/{id}/maxresdefault.jpg"), Duration::from_secs(8));
+    let one = |id: &str| speed_kbps(&format!("https://i.ytimg.com/vi/{id}/maxresdefault.jpg"), Duration::from_secs(8), way);
     let v: Vec<f64> = IDS.iter().filter_map(|id| one(id)).collect();
     (!v.is_empty()).then(|| v.len() as f64 / v.iter().map(|s| 1.0 / s).sum::<f64>())
 }

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const APP_API: &str = "https://api.github.com/repos/ryxIbtw/ZapretGUI/releases";
-const ZAPRET_API: &str = "https://api.github.com/repos/Flowseal/zapret-discord-youtube/releases/latest";
+const ZAPRET_API: &str = "https://api.github.com/repos/Flowseal/zapret-discord-youtube/releases";
 const ZAPRET_VERSION: &str = "https://raw.githubusercontent.com/Flowseal/zapret-discord-youtube/main/.service/version.txt";
 const STEP: Duration = Duration::from_secs(20);
 
@@ -97,7 +97,27 @@ pub fn app_release() -> Result<Release, String> {
 }
 
 pub fn zapret_release() -> Result<Release, String> {
-    parse_zapret(&text(ZAPRET_API)?)
+    parse_zapret(&text(&format!("{ZAPRET_API}/latest"))?)
+}
+
+/// Релиз, из которого возвращать пропавшие файлы: той же версии, что стоит в папке. Не нашёлся — последний.
+pub fn release_for(z: &Zapret) -> Result<Release, String> {
+    if let Some(v) = same_version(z) {
+        match text(&format!("{ZAPRET_API}/tags/{v}")) {
+            Ok(s) => return parse_zapret(&s),
+            Err(e) if e == "HTTP 404" => {}
+            Err(e) => return Err(e),
+        }
+    }
+    zapret_release()
+}
+
+/// Номер релиза, который стоит в папке. None — узнать нельзя.
+pub fn same_version(z: &Zapret) -> Option<String> {
+    let v = z.version();
+    let ok = v.starts_with(|c: char| c.is_ascii_digit()) && v.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'));
+    // у пробных сборок zapret 2 в service.bat остался номер 1.10.4
+    (ok && (z.generation() == Some(2)) == (major(&v) >= 2)).then_some(v)
 }
 
 /// Номер последней версии zapret — без обращения к API, у которого есть предел запросов.
@@ -280,28 +300,44 @@ fn copy(from: &Path, to: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Первая установка или пропавшие файлы: то, что уже лежит в папке, не меняется.
-pub fn copy_missing(p: &Package, dir: &Path) -> Result<(), String> {
-    for rel in files_in(&p.src) {
-        let to = dir.join(&rel);
-        if to.exists() && is_user_file(dir, &rel) {
+/// Первая установка или пропавшие файлы: то, что уже лежит в папке, не меняется. Ответ — какие файлы есть в релизе.
+pub fn copy_missing(p: &Package, dir: &Path) -> Result<Vec<String>, String> {
+    let (now, fresh) = (Zapret::new(dir).generation(), Zapret::new(&p.src).generation());
+    if now.is_some() && now != fresh {
+        return Err(t(
+            "Не получилось подобрать файлы: в релизе другая версия zapret, она не подходит к вашей папке. Обновите zapret целиком: «Настройки» → «Обслуживание» → «Обновить zapret».",
+            "Could not find matching files: the release has another zapret version that doesn't fit your folder. Update the whole zapret: Settings → Maintenance → Update zapret.",
+        )
+        .into());
+    }
+    let all = files_in(&p.src);
+    for rel in &all {
+        let to = dir.join(rel);
+        // выключенную настройку (нет файла utils\*.enabled) сама программа не включает
+        if (to.exists() || now.is_some() && is_switch(rel)) && is_user_file(dir, rel) {
             continue;
         }
         // пустой файл — то, что оставил антивирус
         if fs::metadata(&to).map_or(true, |m| m.len() == 0) {
-            copy(&p.src.join(&rel), &to)?;
+            copy(&p.src.join(rel), &to)?;
         }
     }
-    Ok(())
+    Ok(all.iter().map(|r| r.to_string_lossy().to_lowercase()).collect())
+}
+
+/// Настройка service.bat, которую включает само наличие файла.
+fn is_switch(rel: &Path) -> bool {
+    let s = rel.to_string_lossy().to_lowercase();
+    s.starts_with("utils\\") && s.ends_with(".enabled")
 }
 
 /// Своё у человека: списки, IPSet, выбранные fake-файлы, включённые настройки (utils\*.enabled).
 fn is_user_file(root: &Path, rel: &Path) -> bool {
-    let s = rel.to_string_lossy().to_lowercase();
-    let Some((dir, name)) = s.rsplit_once('\\') else { return false };
-    if dir == "utils" && name.ends_with(".enabled") {
+    if is_switch(rel) {
         return true; // и новые из релиза сами не включаются
     }
+    let s = rel.to_string_lossy().to_lowercase();
+    let Some((dir, name)) = s.rsplit_once('\\') else { return false };
     let own = dir == "lists" && (name.ends_with("-user.txt") || name == "ipset-all.txt" || name == "ipset-all.txt.backup")
         || dir == "bin" && name.starts_with("active_") && name.ends_with(".bin");
     own && root.join(rel).exists()
@@ -346,16 +382,18 @@ pub fn apply(z: &Zapret, p: &Package) -> Result<Vec<String>, String> {
 type Moved = Vec<(PathBuf, PathBuf)>;
 
 fn replace(z: &Zapret, p: &Package, rels: &[PathBuf], moved: &mut Moved, touched: &mut Vec<PathBuf>) -> Result<Vec<String>, String> {
-    let to_v2 = !z.is_v2() && Zapret::new(&p.src).is_v2();
+    let to_v2 = Zapret::new(&p.src).is_v2();
     let fresh: Vec<String> = Zapret::new(&p.src).strategies().iter().map(|s| s.to_lowercase()).collect();
     let version = z.version();
     let archive = format!("v{}", if version.is_empty() { "unknown" } else { &version });
     let mut own = Vec::new();
     // стратегии, которых больше нет в релизе, не удаляются, а переносятся в old-strategies\v<старая версия>
     for s in z.strategies() {
-        let mine = z.strategy_text(&s).is_ok_and(|t| is_own(&t));
-        // чужие .bat не трогаем; свои остаются — кроме перехода на zapret 2: там другой формат, и они бы не запустились
-        if fresh.contains(&s.to_lowercase()) || !mine && !s.to_lowercase().starts_with("general") || mine && !to_v2 {
+        let text = z.strategy_text(&s).unwrap_or_default();
+        let mine = is_own(&text);
+        // чужие .bat не трогаем; свои остаются — кроме написанных для zapret 1.x при переходе на zapret 2: там другой формат
+        let outdated = to_v2 && !text.to_lowercase().contains("winws2");
+        if fresh.contains(&s.to_lowercase()) || !mine && !s.to_lowercase().starts_with("general") || mine && !outdated {
             continue;
         }
         let dir = z.root.join("old-strategies").join(if mine { format!("{archive}-custom") } else { archive.clone() });

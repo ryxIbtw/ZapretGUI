@@ -38,7 +38,7 @@ impl Rgb {
     }
 }
 
-pub const SCALES: [u32; 5] = [75, 90, 100, 110, 125];
+pub const SCALES: [u32; 6] = [75, 90, 100, 110, 125, 150];
 
 pub const WHITE: Rgb = Rgb(0xFFFFFF);
 pub const BLACK: Rgb = Rgb(0x000000);

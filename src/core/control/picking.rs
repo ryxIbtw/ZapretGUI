@@ -17,6 +17,8 @@ pub struct PickCheck {
     pub tun: Option<String>,
     /// VPN подменяет адреса: «www.youtube.com → 198.18.0.34».
     pub fake: Option<String>,
+    /// Проверки могут идти мимо VPN, поэтому он не мешает.
+    pub past: bool,
 }
 
 /// Окно «Подбор стратегии» до начала.
@@ -113,7 +115,8 @@ pub fn conclude(z: &Zapret, out: Outcome, prev: &str) -> Picked {
         ranked = flow_test::put_first(ranked, best.as_deref());
     } else if !ranked.is_empty() {
         let best = ranked.iter().find(|r| r.works()).map(|r| r.name.as_str());
-        report = flow_test::save_report(z, &out.results, best, diag::tunnel_vpn().as_deref()).ok();
+        let vpn = if out.past { None } else { diag::tunnel_vpn() };
+        report = flow_test::save_report(z, &out.results, best, vpn.as_deref()).ok();
     }
     Picked { via_vpn: flow_test::picked_through_vpn(&out.results), ranked, report, error: out.error }
 }
@@ -338,9 +341,17 @@ impl Control {
         }
     }
 
+    /// VPN включён, но подбору не мешает.
+    pub fn setup_past(&self) -> bool {
+        self.setup.as_ref().and_then(|s| s.check.as_ref()).is_some_and(|c| c.past)
+    }
+
     /// Предупреждение и можно ли сказать «исключения настроены».
     pub fn setup_warning(&self) -> Option<(String, bool)> {
-        let c = self.setup.as_ref()?.check.as_ref()?;
+        let mut c = self.setup.as_ref()?.check.clone()?;
+        if c.past {
+            (c.fake, c.tun) = (None, None);
+        }
         if let Some(fake) = &c.fake {
             // подставные адреса: исключения по программам не помогают — предупреждать всегда
             let s = format!(
@@ -444,18 +455,24 @@ impl Control {
         }
         self.setup = None;
         let mode = if check.curl { s.mode } else { Mode::Standard };
-        // подбор идёт в окне теста Flowseal; встроенный — если теста нет (старый zapret) или нет curl
-        let flowseal = check.curl && flow_test::flowseal_script(&self.z).is_file();
+        // подбор идёт в окне теста Flowseal; встроенный — если теста нет (старый zapret), нет curl или включён VPN:
+        // тест Flowseal мимо VPN проверять не умеет
+        let flowseal = self.flowseal_test(&check);
         self.log(flow_test::started_text(list.len(), mode, flowseal));
-        self.begin_pick(list, mode, flowseal, false);
+        self.begin_pick(list, mode, flowseal, check.past, false);
     }
 
-    pub(super) fn begin_pick(&mut self, list: Vec<String>, mode: Mode, flowseal: bool, scheduled: bool) {
+    /// Подбор пойдёт в окне теста Flowseal.
+    pub fn flowseal_test(&self, check: &PickCheck) -> bool {
+        check.curl && !check.past && flow_test::flowseal_script(&self.z).is_file()
+    }
+
+    pub(super) fn begin_pick(&mut self, list: Vec<String>, mode: Mode, flowseal: bool, past: bool, scheduled: bool) {
         self.begin(Op::Pick(Picking {
             count: list.len(), flowseal, was_active: self.is_active(), prev: self.selected.clone(),
             done: 0, name: String::new(), loading: false, cancelled: false, scheduled,
         }));
-        self.out.push(Effect::Pick { list, mode, flowseal, prev: self.selected.clone() });
+        self.out.push(Effect::Pick { list, mode, flowseal, past, prev: self.selected.clone() });
     }
 
     fn picking(&self) -> Option<&Picking> {

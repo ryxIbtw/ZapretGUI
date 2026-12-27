@@ -174,6 +174,15 @@ impl Zapret {
         self.bin.join("winws2.exe").is_file()
     }
 
+    /// Поколение zapret в папке: 1 или 2; None — zapret здесь ещё нет. Узнаётся и без winws: его мог удалить антивирус.
+    pub fn generation(&self) -> Option<u32> {
+        if self.is_v2() || self.has_ws() || self.lua.is_dir() {
+            Some(2)
+        } else {
+            (self.root.join("service.bat").is_file() || self.bin.join("winws.exe").is_file()).then_some(1)
+        }
+    }
+
     fn service_bat(&self) -> ServiceBat {
         let f = self.root.join("service.bat");
         self.service.get(&f, || ServiceBat::parse(&read_text(&f).unwrap_or_default()))
@@ -504,7 +513,7 @@ impl Zapret {
         const V1: [&str; 1] = [r"bin\winws.exe"];
         const V2: [&str; 4] = [r"bin\winws2.exe", r"lua\blobs.lua", r"lua\zapret-lib.lua", r"lua\zapret-antidpi.lua"];
         const BOTH: [&str; 5] = [r"bin\WinDivert.dll", r"bin\WinDivert64.sys", r"bin\cygwin1.dll", "service.bat", r"lists\list-general.txt"];
-        let own: &[&'static str] = if self.is_v2() || self.has_ws() || self.lua.is_dir() { &V2 } else { &V1 };
+        let own: &[&'static str] = if self.generation() == Some(2) { &V2 } else { &V1 };
         let bad = |f: &&&str| !fs::metadata(self.root.join(f)).is_ok_and(|m| m.is_file() && m.len() > 0);
         own.iter().chain(&BOTH).filter(bad).copied().collect()
     }
@@ -514,7 +523,9 @@ impl Zapret {
         let mut all: Vec<String> = self.missing_files().into_iter().map(String::from).collect();
         let (root, args) = (dir(&self.root), self.launch(strategy).map(|l| l.args).unwrap_or_default());
         for (i, _) in args.match_indices(&root) {
-            let file = args[i + root.len()..].split(['"', ' ', ',']).next().unwrap_or_default();
+            // в кавычках имя бывает с пробелами: оно кончается на кавычке
+            let (rest, quoted) = (&args[i + root.len()..], args[..i].matches('"').count() % 2 == 1);
+            let file = rest.split(|c| c == '"' || !quoted && c == ' ' || c == ',').next().unwrap_or_default();
             // свои списки программа создаёт сама перед запуском
             let own = file.is_empty() || file.ends_with('\\') || file.ends_with("-user.txt");
             if !own && !self.root.join(file).is_file() && !all.iter().any(|f| f.eq_ignore_ascii_case(file)) {

@@ -86,9 +86,9 @@ fn no_russian_words() {
     }
     c.close_steps();
     use zcore::net::Stop;
-    for stop in [Stop::Name, Stop::Local, Stop::Address, Stop::Answer] {
+    for stop in [Stop::Name, Stop::Dns, Stop::Local, Stop::Address, Stop::Cert, Stop::Secure, Stop::Answer] {
         c.check_site("shop.com");
-        c.probed(None, Some(stop));
+        c.probed(None, Some(stop), None, false);
         clean(&c.site_check().unwrap().text.text);
     }
     let h = c.headline();

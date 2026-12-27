@@ -119,7 +119,12 @@ pub fn sync(ui: &MainWindow, c: &mut Control) {
         p.set_ready(s.check.is_some());
         p.set_dpi(s.mode == Mode::Dpi && curl);
         p.set_can_dpi(curl);
-        p.set_lead(if curl && flowseal_script(&c.z).is_file() {
+        p.set_note(if c.setup_past() {
+            t("Включён VPN. Проверки пойдут мимо него, поэтому он не помешает, а подбор пройдёт прямо в программе.", "A VPN is on. The checks will go past it, so it won't get in the way, and the test will run inside the app.")
+        } else {
+            ""
+        }.into());
+        p.set_lead(if s.check.as_ref().is_none_or(|x| c.flowseal_test(x)) && flowseal_script(&c.z).is_file() {
             t("Откроется окно теста Flowseal: он по очереди включит выбранные стратегии и проверит каждую. Ничего нажимать в нём не нужно. \
              Интернет может ненадолго прерываться.", "Flowseal's test window will open: it turns on the chosen strategies one by one and checks each. You don't need to press anything there. The connection may drop briefly.")
         } else {
