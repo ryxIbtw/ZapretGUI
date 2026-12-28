@@ -369,7 +369,25 @@ fn install_service(strategy: &str, exe: &Path, launch: &Launch) -> Result<(), St
     unsafe { ChangeServiceConfig2W(s.0, SERVICE_CONFIG_DESCRIPTION, (&raw const info).cast()) };
     let _ = reg_set(HKEY_LOCAL_MACHINE, SERVICE_KEY, STRATEGY_VALUE, strategy);
 
-    service_up(|| run_service(&s), || trial(exe, &launch.args))
+    service_up(|| run_service(&s), || trial(exe, &launch.args))?;
+    // только после удачного запуска: иначе Windows поднимала бы её, пока программа выясняет, что не так
+    restart_after_crash(&s);
+    Ok(())
+}
+
+/// Упавшую службу Windows поднимет сама, даже если программа закрыта: через 5 секунд, потом через 30 и 60.
+/// Четвёртое падение за сутки — уже не случайность, и она остаётся выключенной. Обычной остановки это не касается.
+fn restart_after_crash(s: &Svc) {
+    let after = |sec: u32| SC_ACTION { Type: SC_ACTION_RESTART, Delay: sec * 1000 };
+    let mut steps = [after(5), after(30), after(60), SC_ACTION { Type: SC_ACTION_NONE, Delay: 0 }];
+    let info = SERVICE_FAILURE_ACTIONSW {
+        dwResetPeriod: 86400,
+        lpRebootMsg: null_mut(),
+        lpCommand: null_mut(),
+        cActions: steps.len() as u32,
+        lpsaActions: steps.as_mut_ptr(),
+    };
+    unsafe { ChangeServiceConfig2W(s.0, SERVICE_CONFIG_FAILURE_ACTIONS, (&raw const info).cast()) };
 }
 
 /// Запускает службу и ждёт, чем это кончится. Ответ — её состояние.

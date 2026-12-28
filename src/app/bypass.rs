@@ -62,9 +62,13 @@ fn check_by(way: &Way, own: &[String]) -> Sites {
         (net_check::run_checked(Duration::from_secs(5), way), own.join().unwrap_or_default())
     });
     // не открылось ничего — может, пропал весь интернет, а не обход
-    let net = c.ms.iter().any(Option::is_some)
-        || ["http://www.msftconnecttest.com/connecttest.txt", "https://ya.ru"].iter().any(|u| probe(u, Duration::from_secs(4), way).is_some());
+    let net = c.ms.iter().any(Option::is_some) || internet(way).is_some();
     Sites { ms: c.ms, fails: c.fails, net, own, ..Default::default() }
+}
+
+/// Открывается ли хоть что-то, не связанное с блокировками.
+fn internet(way: &Way) -> Option<u32> {
+    ["http://www.msftconnecttest.com/connecttest.txt", "https://ya.ru"].iter().find_map(|u| probe(u, Duration::from_secs(4), way))
 }
 
 /// Дорога мимо VPN, если она на самом деле есть.
@@ -137,15 +141,18 @@ pub fn probe_site(url: &str) -> (Option<u32>, Option<Stop>, Option<String>, bool
     })
 }
 
-/// Проверяет сайт с ненадолго выключенным обходом.
-pub fn probe_off(z: &Zapret, url: &str, strategy: &str, service: bool) -> (OffProbe, Result<Option<u32>, String>) {
+/// Проверяет сайт (None — интернет вообще) с ненадолго выключенным обходом.
+pub fn probe_off(z: &Zapret, url: Option<&str>, strategy: &str, service: bool) -> (OffProbe, Result<Option<u32>, String>) {
     // стратегия не читается или нет winws — обход лучше не выключать вовсе
     if let Err(e) = winws::ready(z, strategy) {
         return (OffProbe::default(), Err(e));
     }
     let way = past_vpn();
     let vpn = if way.is_some() { None } else { diag::tunnel_vpn() };
-    let probe = || net::probe_any(url, Duration::from_secs(6), &way).ok();
+    let probe = || match url {
+        Some(url) => net::probe_any(url, Duration::from_secs(6), &way).ok(),
+        None => internet(&way),
+    };
     let (r, started) = control::probe_off(stop, || start(z, strategy, service), probe, Duration::from_secs(3));
     (OffProbe { vpn, ..r }, started)
 }
@@ -212,6 +219,10 @@ pub fn prev_version() -> Option<String> {
 /// В какой сети компьютер: ключ и название.
 pub fn network() -> Option<(String, String)> {
     zcore::net_id::detect()
+}
+
+pub fn find_past(version: &str) -> Result<Release, String> {
+    update::zapret_at(version)
 }
 
 pub fn rollback() -> Result<(), String> {

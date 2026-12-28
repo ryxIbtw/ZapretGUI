@@ -142,7 +142,7 @@ impl Control {
             self.net = now;
             return true;
         }
-        if self.busy() || self.editor.is_some() || self.setup.is_some() || self.results.is_some() {
+        if self.busy() || self.helping() || self.editor.is_some() || self.setup.is_some() || self.results.is_some() {
             return false;
         }
         self.net = now;

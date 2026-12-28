@@ -36,6 +36,7 @@ pub enum Setting {
     AutoZapret,
     AutoApp,
     Rollback,
+    ZapretBack,
     Export,
     Import,
     Old,
@@ -95,12 +96,12 @@ impl Tile {
                 "The watchdog keeps the bypass running: if winws crashes, the app restarts it (up to 3 times in 5 minutes).",
             ),
             Tile::Game => t(
-                "Игровой фильтр — обход ещё и для портов игр (1024 и выше). Нужен, если не работают голосовые чаты или онлайн-игры. Без надобности не включайте: обход затронет больше трафика.",
-                "Game filter — also bypass game ports (1024 and up). Turn it on if voice chats or online games don't work; otherwise leave it off, since it affects more traffic.",
+                "Игровой фильтр — обход ещё и для портов игр (1024 и выше). Нужен, если заблокирована сама игра. Остальным играм он может помешать, поэтому без надобности не включайте. Голосу в Discord он обычно не нужен: сначала проверьте «Диагностика» → «Файл hosts» и попробуйте другую стратегию.",
+                "Game filter — also bypass game ports (1024 and up). You need it if the game itself is blocked. It can get in the way of other games, so leave it off otherwise. Discord voice usually doesn't need it: first check Diagnostics → Hosts file and try another strategy.",
             ),
             Tile::Ipset => t(
-                "IPSet — обход не только по названиям сайтов, но и по IP-адресам из списка. «По списку» — только адреса из списка (обычно лучше всего), «Все IP» — весь трафик, «Выкл» — только по сайтам.",
-                "IPSet — bypass by IP addresses from a list, not only by site names. “List” — only listed addresses (usually best), “Any IP” — all traffic, “Off” — by site names only.",
+                "IPSet — обход не только по названиям сайтов, но и по IP-адресам из списка. «Выкл» — только по сайтам, для YouTube и Discord этого обычно хватает. «По списку» — ещё и адреса из списка: если не открываются другие сервисы. «Все IP» — весь трафик: часть сайтов ломается, включайте ненадолго.",
+                "IPSet — bypass by IP addresses from a list, not only by site names. “Off” — by site names only, usually enough for YouTube and Discord. “List” — listed addresses too, when other services don't open. “Any IP” — all traffic: some sites break, use it only for a while.",
             ),
             Tile::Ws => t(
                 "YouTube WS (zapret 2) — отдельный обход для серверов видео YouTube. Чаще помогает, когда сайт открывается, а видео не грузится, но видео идёт медленнее. Чем ближе к вам сервер Google, тем быстрее. По умолчанию включён (ws-disorder). Если видео тормозит — попробуйте другой режим или выключите.",
@@ -727,7 +728,7 @@ impl Control {
 
     /// Команда --on (1), --off (2) или --toggle (3) из командной строки.
     pub fn command_line(&mut self, cmd: usize) {
-        if self.busy() || cmd == 1 && self.running || cmd == 2 && !self.is_active() {
+        if self.busy() || cmd == 1 && self.running || cmd == 2 && !self.is_active() || self.help_first() {
             return;
         }
         match cmd {

@@ -253,6 +253,54 @@ fn flowseal() {
     assert_eq!((order(put_first(list.clone(), Some("C"))), order(put_first(list, Some("x")))), ("cab".into(), "abc".into()));
 }
 
+/// YouTube и Discord считаются по адресам сайтов, а не по их именам; Google и Cloudflare — отдельно.
+#[test]
+fn services_are_counted_apart() {
+    let targets = parse_targets(
+        "DiscordMain = \"https://discord.com\"\nVideo = \"https://redirector.googlevideo.com\"\nYouTubeWeb = \"https://www.youtube.com/\"\n\
+         GoogleMain = \"https://www.google.com\"\nNotDiscord = \"https://mydiscord.com\"\nDNS = \"PING:1.1.1.1\"\n",
+    );
+    let line = |name: &str, a: &str, b: &str, c: &str| format!("  {name:<20} : HTTP:{a} TLS1.2:{b} TLS1.3:{c} | Ping: 23 ms");
+    let mut list = [
+        PickResult {
+            mode: "std".into(), ok: 7, total: 15,
+            details: vec![
+                line("DiscordMain", "ERROR", "ERROR", "ERROR"), line("Video", "UNSUP", "OK   ", "OK"), line("YouTubeWeb", "ERROR", "SSL", "OK"),
+                line("GoogleMain", "OK", "OK", "OK"), line("NotDiscord", "OK", "ERROR", "ERROR"), "  DNS : | Ping: 2 ms".into(), "  Чужой : HTTP:OK | Ping: 2 ms".into(),
+            ],
+            ..Default::default()
+        },
+        PickResult { mode: "dpi".into(), ok: 3, total: 9, details: vec![line("DiscordMain", "OK", "OK", "OK")], ..Default::default() },
+    ];
+    count_services(&mut list, &targets);
+    assert_eq!((list[0].yt_ok, list[0].yt_max, list[0].dc_ok, list[0].dc_max), (3, 6, 0, 3));
+    assert!(list[0].works() && list[0].score() == "YouTube 3/6, Discord 0/3");
+    assert!(!list[1].split() && list[1].works() && list[1].score() == "успешно 3/9");
+    // открылись только Google и Cloudflare: это бывает и без обхода
+    list[0].details.retain(|l| !l.contains("Video") && !l.contains("YouTubeWeb"));
+    count_services(&mut list, &targets);
+    assert!(!list[0].works() && list[0].ok == 7 && list[0].level() == 0);
+    // в своём списке нет ни YouTube, ни Discord — считается всё, как раньше
+    count_services(&mut list, &targets[3..]);
+    assert!(!list[0].split() && list[0].works());
+}
+
+/// Стратегию, с которой не открылись ни YouTube, ни Discord, встроенный подбор дальше не проверяет.
+#[test]
+fn hopeless_strategies_are_dropped() {
+    let targets = parse_targets(
+        "Discord = \"https://discord.com\"\nYouTube = \"https://www.youtube.com/\"\nGoogle = \"https://www.google.com\"\nDNS = \"PING:1.1.1.1\"\n",
+    );
+    let (ok, bad) = (Some(Verdict::Ok), Some(Verdict::Error));
+    assert!(hopeless(&targets, &[bad, bad, ok, None]));
+    assert!(!hopeless(&targets, &[bad, ok, ok, None]) && !hopeless(&targets, &[ok, bad, bad, None]));
+    // ответ с чужим сертификатом или без HTTP/1.1 — это ещё не «не открылось»; недопроверенное тоже
+    assert!(!hopeless(&targets, &[bad, Some(Verdict::Ssl), ok, None]) && !hopeless(&targets, &[bad, Some(Verdict::Unsupported), ok, None]));
+    assert!(!hopeless(&targets, &[bad, None, None, None]));
+    // в своём списке нет ни YouTube, ни Discord: что нужно человеку, неизвестно
+    assert!(!hopeless(&targets[2..], &[bad, None]));
+}
+
 #[test]
 fn reports() {
     let (_t, z) = folder("report");

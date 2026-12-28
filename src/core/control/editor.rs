@@ -636,6 +636,9 @@ impl Control {
         if self.busy() {
             return self.say(t("Подождите: обход сейчас включается или выключается", "Please wait: the bypass is being switched"), true);
         }
+        if self.help_first() {
+            return;
+        }
         let mut game = self.z.game();
         let mut done = Ok(());
         if let Some(mode) = GameMode::from_name(&p.game).filter(|m| *m != game.mode) {
@@ -787,10 +790,7 @@ impl Control {
 
     /// Обход включён, и известно, что именно включать обратно; через VPN ответ ничего не скажет.
     fn can_try_off(&self) -> bool {
-        self.running
-            && self.vpn.is_none()
-            && self.fresh().is_none_or(|s| s.net)
-            && self.active.as_ref().is_some_and(|a| self.strategies.contains(a))
+        self.known_bypass() && self.fresh().is_none_or(|s| s.net)
     }
 
     /// Ненадолго выключить обход и проверить сайт без него. Ответ — `probed_off`.
@@ -798,16 +798,13 @@ impl Control {
         if self.busy() || !self.can_try_off() {
             return;
         }
-        let Some(name) = self.active.clone() else { return };
         let Some(s) = self.site_check.as_mut().filter(|s| s.can_try_off && !s.busy) else { return };
         (s.busy, s.result, s.recheck) = (true, None, None);
         (s.can_add, s.can_try_off, s.can_exclude) = (false, false, false);
         s.text = cell(format!("{}{}…", t("Обход выключен на несколько секунд, проверяю ", "The bypass is off for a few seconds, checking "), s.host), Tone::Muted);
-        let (url, service) = (s.url.clone(), self.service);
+        let url = s.url.clone();
         self.log(t("Проверка сайта без обхода: обход ненадолго выключается", "Checking a site without the bypass: it turns off briefly"));
-        // для программы это перезапуск: не включился обратно — дальше пробует сторож
-        self.begin(Op::Start { name: name.clone(), service, text: t("Проверка без обхода…", "Checking without the bypass…"), fail: OnFail::StillOff });
-        self.out.push(Effect::ProbeOff { url, strategy: name, service });
+        self.begin_off(Some(url));
     }
 
     pub fn probed_off(&mut self, now: Dt, p: &OffProbe, result: Result<Option<u32>, String>, seen: &Seen) {
@@ -820,6 +817,9 @@ impl Control {
             self.refresh(seen);
         } else {
             self.finished(now, result, seen);
+        }
+        if self.net_try == NetTry::Going {
+            return self.net_tried(p, error);
         }
         let Some(host) = self.site_check.as_ref().map(|s| s.host.clone()) else { return };
         let (zapret, own) = self.exclusions();

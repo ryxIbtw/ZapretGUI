@@ -94,14 +94,16 @@ pub enum Effect {
     Hotkey(Option<(u32, u32)>),
     /// Открыть страницу «Диагностика».
     ShowDiagnostics,
-    /// Выключить обход, проверить сайт, включить обратно. Ответ — `probed_off`.
-    ProbeOff { url: String, strategy: String, service: bool },
+    /// Выключить обход, проверить сайт (None — есть ли вообще интернет), включить обратно. Ответ — `probed_off`.
+    ProbeOff { url: Option<String>, strategy: String, service: bool },
     /// Открыть «Настройки» на вкладке «Обход».
     ShowBypassSettings,
     /// Не вышли ли новые версии. Ответ — `updates_seen`.
     CheckUpdates,
     /// Последний релиз; true — автообновление. Ответ — `release_found`.
     FindRelease(Target, bool),
+    /// Релиз zapret с этим номером, чтобы вернуться на него. Ответ — `past_found`.
+    FindPast(String),
     /// Долгая работа. Ответ — `job_done`.
     Job(Job),
     /// Вернуть прошлую версию программы. Ответ — `rolled_back`.
@@ -142,6 +144,15 @@ pub struct Sites {
     pub own: Vec<Option<u32>>,
 }
 
+/// Проверка «нет интернета — не обход ли мешает».
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NetTry {
+    No,
+    Going,
+    /// Ответ на экране: пока ничего не переключили и интернет не вернулся, второй раз не предлагать.
+    Told,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum OnFail {
     Show,
@@ -169,6 +180,8 @@ pub enum BannerAction {
     Ws,
     Diagnostics,
     Update(Target),
+    /// Нет интернета: проверить, не обход ли мешает.
+    TryOff,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -180,10 +193,11 @@ pub struct Banner {
 
 // чем меньше число, тем важнее
 const SYSTEM: u8 = 1;
-const SITES: u8 = 2;
-const LOST: u8 = 3;
-const VPN: u8 = 4;
-const UPDATE: u8 = 5;
+const NET: u8 = 2;
+const SITES: u8 = 3;
+const LOST: u8 = 4;
+const VPN: u8 = 5;
+const UPDATE: u8 = 6;
 
 /// Что показать крупно на главной.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -263,6 +277,9 @@ pub struct Control {
     tried: Vec<String>,
     gave_up: Option<Dt>,
     own_bad: BTreeMap<String, u32>,
+    /// Сколько проверок подряд нет интернета.
+    no_net: u32,
+    net_try: NetTry,
     pause: Option<(Dt, String)>,
     program_seen: bool,
     by_program: bool,
@@ -321,6 +338,7 @@ impl Control {
             op: None, running: false, service: false, active: None, guard: RestartGuard::default(),
             checking: false, epoch: 0, check_epoch: 0, last_epoch: 0, check_at: None, last: None, sig: SteadyValue::default(), vpn: None, past: false,
             just_started: false, offer_due: false, notified: false, bad_streak: 0, tried: Vec::new(), gave_up: None, own_bad: BTreeMap::new(),
+            no_net: 0, net_try: NetTry::No,
             pause: None, program_seen: false, by_program: false, weekly_at: None, banners: BTreeMap::new(), lost, help: None, journal_len: 0, pages_rev: 0,
             setup: None, results: None, unseen_pick: false, steps: None,
             editor: None, prompt: None, site_check: None, fetching: false, ipset_at: None,
@@ -610,7 +628,7 @@ impl Control {
 
     /// Большая кнопка. Остановленную службу она запускает снова.
     pub fn toggle(&mut self) {
-        if self.busy() {
+        if self.busy() || self.help_first() {
             return;
         }
         self.by_program = false;
@@ -636,6 +654,7 @@ impl Control {
 
     fn begin(&mut self, op: Op) {
         self.banners.remove(&SITES); // это было про прежнее включение
+        self.net_back();
         self.guard.expected = false;
         self.offer_due = false;
         self.epoch += 1;
@@ -719,7 +738,7 @@ impl Control {
         if name == self.selected && self.lost.is_some() {
             self.save("Strategy", name); // замену пропавшей одобрили
         }
-        if self.busy() || name == self.selected || !self.strategies.iter().any(|s| s == name) {
+        if self.busy() || name == self.selected || !self.strategies.iter().any(|s| s == name) || self.help_first() {
             return;
         }
         self.log(format!("{}{} → {name}", t("Стратегия сменена: ", "Strategy changed: "), self.selected));
@@ -754,7 +773,7 @@ impl Control {
     // ---------- пауза ----------
 
     pub fn pause(&mut self, now: Dt, minutes: i64) {
-        if self.busy() || !self.is_active() {
+        if self.busy() || !self.is_active() || self.help_first() {
             return;
         }
         let until = now.add_secs(minutes * 60);
@@ -829,10 +848,12 @@ impl Control {
             if self.video_only() {
                 self.video_banner();
             } else {
-                self.say(
-                    t("YouTube или Discord перестал открываться — попробуйте другую стратегию", "YouTube or Discord stopped working — try another strategy"),
-                    true,
-                );
+                let text = if self.past {
+                    t("Без VPN YouTube или Discord перестал открываться", "Without the VPN, YouTube or Discord stopped working")
+                } else {
+                    t("YouTube или Discord перестал открываться — попробуйте другую стратегию", "YouTube or Discord stopped working — try another strategy")
+                };
+                self.say(text, true);
             }
         }
         self.judge(now, net, vpn);
@@ -847,7 +868,13 @@ impl Control {
             if vpn {
                 self.banners.remove(&SITES);
             }
+            if vpn || !self.running {
+                self.net_back();
+            }
             return;
+        }
+        if net {
+            self.net_back();
         }
         if self.sites_ok() {
             if self.notified && self.notify_on() {
@@ -874,9 +901,11 @@ impl Control {
         }
         if !net {
             self.bad_streak = 0; // нет интернета — стратегия не виновата
-            return;
+            return self.no_internet(just_started);
         }
-        let bad = self.broken().join(t(" и ", " and "));
+        // включён VPN, а проверено мимо него: у человека всё может открываться
+        let without = if self.past { t("Без VPN: ", "Without the VPN: ") } else { "" };
+        let bad = without.to_string() + &self.broken().join(t(" и ", " and "));
         let video = self.video_only();
         let ws = self.ws_advice().filter(|_| video);
         if just_started && video {
@@ -894,11 +923,19 @@ impl Control {
         if !self.notified && self.notify_on() && self.bad_streak >= 2 {
             self.notified = true;
             let what = match ws {
+                _ if self.past && self.auto_fix() => t(
+                    "Сайты сейчас идут через VPN, поэтому стратегия не меняется. Программа займётся ею, когда VPN выключится",
+                    "Sites go through the VPN now, so the strategy stays. The app will deal with it once the VPN is off",
+                ).into(),
+                _ if self.past => t(
+                    "Сейчас сайты идут через VPN. Если собираетесь его выключить, выберите другую стратегию",
+                    "Sites go through the VPN now. If you are going to turn it off, choose another strategy",
+                ).into(),
                 _ if self.auto_fix() => t("Пробую другие стратегии…", "Trying other strategies…").into(),
                 Some(ws) => format!("{}{ws}", t("Сайт открывается. Откройте программу и ", "The site opens. Open the app and ")),
                 None => t("Откройте программу и выберите другую стратегию", "Open the app and choose another strategy").into(),
             };
-            let title = if video { VIDEO_DOWN.get().into() } else { format!("{bad}{}", t(" не открывается", " doesn't open")) };
+            let title = if video { format!("{without}{}", VIDEO_DOWN.get()) } else { format!("{bad}{}", t(" не открывается", " doesn't open")) };
             self.notify(Notice::Warning, title, what);
         }
         self.try_auto_fix(now);
@@ -917,17 +954,94 @@ impl Control {
         self.banner(SITES, text, action, Tone::Warn);
     }
 
+    /// Интернета нет, а обход включён: предложить узнать, не он ли мешает. Один сбой — ещё не повод.
+    fn no_internet(&mut self, just_started: bool) {
+        self.no_net += 1;
+        if self.net_try != NetTry::No || !self.known_bypass() || self.helping() || !just_started && self.no_net < 2 {
+            return;
+        }
+        let text = t(
+            "Нет интернета. Программа может на несколько секунд выключить обход и проверить, не он ли мешает",
+            "No internet. The app can turn the bypass off for a few seconds and check whether it is to blame",
+        );
+        self.banner(NET, text, Some(BannerAction::TryOff), Tone::Warn);
+    }
+
+    /// Интернет появился или обход переключили: прежний ответ больше не про них.
+    fn net_back(&mut self) {
+        self.banners.remove(&NET);
+        (self.no_net, self.net_try) = (0, NetTry::No);
+    }
+
+    /// Обход включён, и известно, что именно включать обратно.
+    fn known_bypass(&self) -> bool {
+        self.running && self.vpn.is_none() && self.active.as_ref().is_some_and(|a| self.strategies.contains(a))
+    }
+
+    /// Ненадолго выключить обход и посмотреть, появится ли интернет. Ответ — `net_tried`.
+    fn try_net_off(&mut self) {
+        if self.busy() || self.help_first() || !self.known_bypass() {
+            return;
+        }
+        self.log(t("Нет интернета: обход ненадолго выключается для проверки", "No internet: the bypass turns off briefly for a check"));
+        self.begin_off(None);
+        self.net_try = NetTry::Going;
+    }
+
+    /// Выключить обход, проверить и включить то же самое обратно.
+    fn begin_off(&mut self, url: Option<String>) {
+        let Some(name) = self.active.clone() else { return };
+        let service = self.service;
+        // для программы это перезапуск: не включился обратно — дальше пробует сторож
+        self.begin(Op::Start { name: name.clone(), service, text: t("Проверка без обхода…", "Checking without the bypass…"), fail: OnFail::StillOff });
+        self.out.push(Effect::ProbeOff { url, strategy: name, service });
+    }
+
+    fn net_tried(&mut self, p: &OffProbe, error: Option<String>) {
+        self.net_try = NetTry::Told;
+        if let Some(e) = error.filter(|_| self.running) {
+            return self.say(format!("{}{e}", t("Проверить без обхода не вышло: ", "Could not check without the bypass: ")), true);
+        }
+        let any = self.z.ipset_mode() == Ipset::Any;
+        let (text, action) = match (p.ms, p.again) {
+            (Some(_), Some(_)) => {
+                self.net_back();
+                let text = t("Интернет снова есть и с обходом: это был случайный сбой", "The internet is back, with the bypass too: it was a one-off");
+                self.log(text);
+                return self.say(text, false);
+            }
+            (Some(_), None) if any => (
+                t("Похоже, интернету мешает обход: без него сайты открываются. Начните с IPSet: сейчас там «Все IP», выберите «Выкл»", "The bypass seems to block the internet: sites open without it. Start with IPSet: it is set to “Any IP”, switch it off"),
+                None,
+            ),
+            (Some(_), None) => (
+                t("Похоже, интернету мешает обход: без него сайты открываются. Нужна другая стратегия", "The bypass seems to block the internet: sites open without it. You need another strategy"),
+                Some(BannerAction::Pick),
+            ),
+            (None, _) => (
+                t("Без обхода интернета тоже нет, значит, дело не в нём. Проверьте подключение или перезагрузите роутер", "There is no internet without the bypass either, so it is not to blame. Check the connection or restart the router"),
+                None,
+            ),
+        };
+        self.log(text);
+        self.banner(NET, text, action, Tone::Warn);
+    }
+
     /// Первая попытка — после пяти неудачных проверок, каждая следующая — после двух.
     fn try_auto_fix(&mut self, now: Dt) {
         let resting = self.gave_up.is_some_and(|at| (0.0..3600.0).contains(&now.since(at)));
-        if !self.auto_fix() || self.helping() || self.service && !self.autostart || resting || self.bad_streak < if self.tried.is_empty() { 5 } else { 2 } {
+        // включён VPN: сайты у человека идут через него, и перебирать стратегии сейчас незачем
+        if !self.auto_fix() || self.past || self.helping() || self.service && !self.autostart || resting || self.bad_streak < if self.tried.is_empty() { 5 } else { 2 } {
             return;
         }
         if self.tried.is_empty() {
             self.tried.push(self.selected.clone());
         }
         self.bad_streak = 0;
-        let next = self.menu_order().into_iter().map(|(s, _)| s).find(|s| !self.tried.contains(s));
+        // сначала лучшие по подборам и статистике, потом избранные, потом остальные
+        let mut order = self.quick_list(now);
+        order.extend(self.menu_order().into_iter().map(|(s, _)| s));
+        let next = order.into_iter().find(|s| !self.tried.contains(s));
         if let Some(next) = next {
             self.tried.push(next.clone());
             self.log(format!("{}{next}", t("Автовосстановление: пробую ", "Auto-recovery: trying ")));
@@ -972,7 +1086,7 @@ impl Control {
                 self.log(format!("{}{name} ({url})", t("Свой сервис не открывается: ", "Own service doesn't open: ")));
                 self.notify(
                     Notice::Warning,
-                    name + t(" не открывается", " doesn't open"),
+                    name + if self.past { t(" без VPN не открывается", " doesn't open without the VPN") } else { t(" не открывается", " doesn't open") },
                     t("Попробуйте другую стратегию или добавьте сайт в «Мои домены»", "Try another strategy or add the site to My domains"),
                 );
             }
@@ -1065,6 +1179,7 @@ impl Control {
             BannerAction::Ws => self.out.push(Effect::ShowBypassSettings),
             BannerAction::Diagnostics => self.out.push(Effect::ShowDiagnostics),
             BannerAction::Update(target) => self.find_release(target, false),
+            BannerAction::TryOff => self.try_net_off(),
         }
     }
 
@@ -1161,7 +1276,7 @@ impl Control {
                 Op::Start { text, .. } => text,
                 Op::Stop => STOPPING.get(),
                 Op::Pick(p) => return Self::pick_headline(p),
-                Op::Job(j) => Self::job_headline(j),
+                Op::Job(j) => self.job_headline(j),
             };
             return h(text, &self.selected, Tone::Muted);
         }

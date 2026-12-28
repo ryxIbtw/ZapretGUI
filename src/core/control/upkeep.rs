@@ -66,6 +66,8 @@ pub(super) enum About {
     Update(Target, Release),
     Restore(bool),
     Rollback(String),
+    /// Прошлая версия zapret.
+    ZapretBack(Release),
     /// Второй вопрос: старая версия не умеет работать с zapret 2.
     RollbackAnyway,
     Import(PathBuf),
@@ -90,6 +92,9 @@ pub(super) struct Upkeep {
     looking: bool,
     looked_at: Option<Dt>,
     zapret_tried: bool,
+    /// Какой zapret стоял до начатого обновления и не возврат ли это на прошлую версию.
+    zapret_was: Option<String>,
+    going_back: bool,
     /// Прошлая версия программы, к которой можно вернуться.
     pub(super) prev_app: Option<String>,
     /// Файлы пропали, и обход не включился: когда они вернутся, включить его.
@@ -166,6 +171,7 @@ impl Control {
             }
             About::Update(Target::App, r) => self.job(Job::App(r)),
             About::Update(Target::Zapret, r) => self.update_zapret(r),
+            About::ZapretBack(r) => self.update_zapret(r),
             About::Restore(blind) => self.job(Job::Restore(blind)),
             About::Rollback(prev) => {
                 if major(&prev) < 3 && (self.z.is_v2() || self.z.has_ws()) {
@@ -208,8 +214,8 @@ impl Control {
         self.out.push(Effect::Job(job));
     }
 
-    pub(super) fn job_headline(job: &Job) -> &'static str {
-        job.title()
+    pub(super) fn job_headline(&self, job: &Job) -> &'static str {
+        if self.upkeep.going_back && matches!(job, Job::Zapret(..)) { t("Возвращаю прошлый zapret…", "Going back to the previous zapret…") } else { job.title() }
     }
 
     /// Идёт работа, которую при выходе можно прервать.
@@ -220,7 +226,7 @@ impl Control {
     pub fn job_done(&mut self, now: Dt, r: JobDone, seen: &Seen) {
         let Some(Op::Job(job)) = self.op.take_if(|op| matches!(op, Op::Job(_))) else { return };
         self.epoch += 1;
-        let title = job.title().trim_end_matches('…').to_string();
+        let title = self.job_headline(&job).trim_end_matches('…').to_string();
         if let Some(e) = &r.zapret.error {
             self.log(format!("{}{title}): {e}", t("Ошибка (", "Error (")));
         }
@@ -316,7 +322,9 @@ impl Control {
 
     /// Что вышло; None — не узнали.
     pub fn updates_seen(&mut self, zapret: Option<String>, app: Option<Release>) {
-        self.upkeep.new_zapret = zapret.filter(|v| newer(v, &self.z.version()));
+        // с этой версии человек сам вернулся на прошлую: не предлагать её снова, пока не выйдет следующая
+        let skip = self.prefs.get_or("ZapretSkip", "");
+        self.upkeep.new_zapret = zapret.filter(|v| newer(v, &self.z.version()) && *v != skip);
         self.upkeep.new_app = app.filter(|r| newer(&r.version, env!("CARGO_PKG_VERSION")));
         if let Some(r) = self.upkeep.new_app.clone().filter(|_| self.prefs.flag("GuiAutoUpdate", false) && !self.busy() && !self.helping()) {
             if r.sum != Sum::None {
@@ -427,10 +435,13 @@ impl Control {
 
     fn update_zapret(&mut self, r: Release) {
         let on = self.is_active().then(|| (self.active.clone().unwrap_or_else(|| self.selected.clone()), self.service));
+        self.upkeep.zapret_was = update::same_version(&self.z);
+        self.upkeep.going_back = newer(&self.z.version(), &r.version);
         self.job(Job::Zapret(r, on));
     }
 
     fn zapret_updated(&mut self, now: Dt, r: &Updated, on: Option<(String, bool)>) {
+        let (back, was) = (std::mem::take(&mut self.upkeep.going_back), self.upkeep.zapret_was.take().unwrap_or_default());
         self.z.refresh();
         self.strategies = self.z.strategies();
         self.keep_selected();
@@ -450,20 +461,32 @@ impl Control {
         self.upkeep.absent.clear();
         self.update_banner();
         let v = self.z.version();
-        self.log(format!("{}{v}", t("zapret обновлён до v", "zapret updated to v")));
-        self.say(format!("{}{v}", t("zapret обновлён до v", "zapret updated to v")), false);
-        self.update_step(tf!("zapret обновлён до v{v}. Повторите подбор.", "zapret updated to v{v}. Test again."), "");
+        self.save("ZapretPrev", if back { "" } else { &was });
+        self.save("ZapretSkip", if back { &was } else { "" });
+        let text = if back { tf!("Возвращён zapret v{v}", "Went back to zapret v{v}") } else { tf!("zapret обновлён до v{v}", "zapret updated to v{v}") };
+        if back {
+            self.save("ZapretAutoUpdate", "0");
+        }
+        self.log(&text);
+        self.update_step(text.clone() + t(". Повторите подбор.", ". Test again."), "");
+        self.say(text, false);
         if !r.moved.is_empty() {
             self.log(format!(
                 "{}{}",
-                t("Свои стратегии для старого zapret перенесены в old-strategies: ", "Own strategies for the old zapret moved to old-strategies: "),
+                t("Свои стратегии для другой версии zapret перенесены в old-strategies: ", "Own strategies for another zapret version moved to old-strategies: "),
                 r.moved.join(", ")
             ));
-            let text = tf!("Свои стратегии были написаны для старого zapret 1.x и в zapret 2 не запустятся:\n\n•  {}\n\n\
-                 Они перенесены в папку old-strategies. Сделайте новые на основе стратегий zapret 2.", "Your own strategies were written for the old zapret 1.x and won't start in zapret 2:\n\n•  {}\n\nThey were moved to the old-strategies folder. Make new ones from the zapret 2 strategies.",
-                r.moved.join("\n•  ")
-            );
-            self.ask_dialog(t("Обновление zapret", "zapret update"), text, &[t("Понятно", "Got it")], About::Info);
+            let text = if back {
+                tf!("Свои стратегии были написаны для zapret 2 и в v{v} не запустятся:\n\n•  {}\n\nОни перенесены в папку old-strategies.", "Your own strategies were written for zapret 2 and won't start in v{v}:\n\n•  {}\n\nThey were moved to the old-strategies folder.",
+                    r.moved.join("\n•  ")
+                )
+            } else {
+                tf!("Свои стратегии были написаны для старого zapret 1.x и в zapret 2 не запустятся:\n\n•  {}\n\n\
+                     Они перенесены в папку old-strategies. Сделайте новые на основе стратегий zapret 2.", "Your own strategies were written for the old zapret 1.x and won't start in zapret 2:\n\n•  {}\n\nThey were moved to the old-strategies folder. Make new ones from the zapret 2 strategies.",
+                    r.moved.join("\n•  ")
+                )
+            };
+            self.ask_dialog(if back { t("Прошлый zapret", "Previous zapret") } else { t("Обновление zapret", "zapret update") }, text, &[t("Понятно", "Got it")], About::Info);
         }
         self.strategy_news();
     }
@@ -545,6 +568,39 @@ impl Control {
             env!("CARGO_PKG_VERSION")
         );
         self.ask_dialog(t("Прошлая версия", "Previous version"), text, &[t("Отмена", "Cancel"), t("Вернуть", "Roll back")], About::Rollback(prev));
+    }
+
+    /// Какой zapret стоял до последнего обновления.
+    fn prev_zapret(&self) -> Option<String> {
+        self.prefs.get("ZapretPrev").filter(|v| !v.is_empty() && newer(&self.z.version(), v))
+    }
+
+    fn find_past(&mut self) {
+        let Some(v) = self.prev_zapret() else {
+            return self.say(t("Прошлая версия zapret неизвестна — она запомнится при следующем обновлении", "The previous zapret version is unknown — it will be remembered at the next update"), false);
+        };
+        if !self.upkeep.looking {
+            self.upkeep.looking = true;
+            self.say(tf!("Ищу zapret v{v} на GitHub…", "Looking for zapret v{v} on GitHub…"), false);
+            self.out.push(Effect::FindPast(v));
+        }
+    }
+
+    pub fn past_found(&mut self, r: Result<Release, String>) {
+        self.upkeep.looking = false;
+        let r = match r {
+            Ok(r) => r,
+            Err(e) if e == update::NOT_FOUND => return self.say(t("Этой версии zapret на GitHub больше нет", "This zapret version is no longer on GitHub"), true),
+            Err(e) => return self.say(format!("{}{e}", t("Не удалось найти прошлую версию: ", "Could not find the previous version: ")), true),
+        };
+        if self.busy() {
+            return;
+        }
+        let text = tf!("Вернуть zapret v{} вместо v{}?\n\nПрограмма скачает её с GitHub. Обход ненадолго выключится. Ваши списки, настройки и fake-файлы сохранятся. \
+             Стратегии, которых там нет, будут перенесены в папку old-strategies.\n\nАвтообновление zapret выключится, чтобы он не обновился снова.{}", "Go back to zapret v{} from v{}?\n\nThe app downloads it from GitHub. The bypass turns off for a moment. Your lists, settings and fake files are kept. Strategies missing there move to the old-strategies folder.\n\nzapret auto-update turns off so that it doesn't update again.{}",
+            r.version, self.z.version(), no_sum(&r)
+        );
+        self.ask_dialog(t("Прошлый zapret", "Previous zapret"), text, &[t("Отмена", "Cancel"), t("Вернуть", "Go back")], About::ZapretBack(r));
     }
 
     pub fn rolled_back(&mut self, r: Result<(), String>) {
@@ -815,6 +871,8 @@ impl Control {
         add(Setting::AutoApp, t("Обновлять ZapretGUI без вопросов", "Update ZapretGUI automatically"), t("программа перезапустится сама", "the app restarts by itself"), on("GuiAutoUpdate"));
         let prev = self.upkeep.prev_app.as_ref().map_or(t("нет", "none").into(), |p| format!("v{p}"));
         add(Setting::Rollback, t("Вернуть прошлую версию", "Roll back to the previous version"), t("если новая ZapretGUI работает хуже", "if the new ZapretGUI works worse"), Look::Button(prev));
+        let prev = self.prev_zapret().map_or(t("нет", "none").into(), |p| format!("v{p}"));
+        add(Setting::ZapretBack, t("Вернуть прошлый zapret", "Go back to the previous zapret"), t("если с новым обход работает хуже", "if the bypass works worse with the new one"), Look::Button(prev));
         add(Setting::Export, t("Сохранить настройки в файл", "Save settings to a file"), t("списки, стратегия, вид программы", "lists, strategy, app look"), Look::Button(String::new()));
         add(Setting::Import, t("Загрузить настройки из файла", "Load settings from a file"), t("прежние перед этим сохранятся", "the current ones are saved first"), Look::Button(String::new()));
         add(Setting::Verify, t("Проверить файлы zapret", "Verify zapret files"), t("не удалил ли антивирус winws или драйвер", "did an antivirus remove winws or the driver"), Look::Button(String::new()));
@@ -844,6 +902,7 @@ impl Control {
                 }
             }
             Setting::Rollback => self.ask_rollback(),
+            Setting::ZapretBack => self.find_past(),
             Setting::Export => self.out.push(Effect::AskExport),
             Setting::Import => self.out.push(Effect::AskImport),
             Setting::Old => self.ask_clean_old(),

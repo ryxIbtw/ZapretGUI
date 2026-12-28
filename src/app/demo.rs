@@ -44,6 +44,10 @@ pub fn stop() {
 pub fn check(own: &[String], _: impl FnOnce(&str) + Send + 'static) -> Sites {
     std::thread::sleep(Duration::from_millis(500));
     let on = ON.lock().unwrap().clone();
+    // показать, как программа выглядит, когда с обходом не открывается вообще ничего
+    if on.is_some() && std::env::var_os("ZG_NO_NET").is_some() {
+        return Sites { ms: vec![None; 6], net: false, own: own.iter().map(|_| None).collect(), past: past(), ..Default::default() };
+    }
     let yt = on.as_ref().is_some_and(|(s, _)| !s.contains("ALT2"));
     let r = |ok: bool, ms| ok.then_some(ms);
     let ms = vec![r(yt, 124), r(true, 96), r(yt && !on.as_ref().is_some_and(|(s, _)| s.contains("EXP")), 141), r(on.is_some(), 88), r(on.is_some(), 102), r(on.is_some(), 79)];
@@ -82,6 +86,7 @@ pub fn pick(_: &Zapret, list: &[String], mode: Mode, _: bool, _: bool, cancelled
         let bad = (name.len() as i32 * 7 + name.bytes().last().map_or(0, i32::from)) % 5;
         PickResult {
             name: name.into(), mode: mode.name().into(), ok: 36 - bad * 4, err: bad * 3, unsup: bad, total: 36,
+            yt_ok: 12 - bad * 3, dc_ok: 12 - bad, yt_max: if mode == Mode::Dpi { 0 } else { 12 }, dc_max: if mode == Mode::Dpi { 0 } else { 12 },
             ping_ok: 16, blocked: bad, speed_kbps: 900.0 + f64::from(bad) * 400.0, ..Default::default()
         }
     })
@@ -154,11 +159,12 @@ pub fn probe_site(url: &str) -> (Option<u32>, Option<Stop>, Option<String>, bool
 }
 
 /// «block» не открывается и без обхода, «broken» открывается только без него.
-pub fn probe_off(z: &Zapret, url: &str, strategy: &str, service: bool) -> (OffProbe, Result<Option<u32>, String>) {
+pub fn probe_off(z: &Zapret, url: Option<&str>, strategy: &str, service: bool) -> (OffProbe, Result<Option<u32>, String>) {
     let stop = || *ON.lock().unwrap() = None;
     let probe = || {
         std::thread::sleep(Duration::from_millis(900));
         let on = ON.lock().unwrap().is_some();
+        let url = url.unwrap_or("broken");
         (!url.contains("block") && !(on && url.contains("broken"))).then_some(137)
     };
     control::probe_off(stop, || start(z, strategy, service), probe, Duration::from_millis(300))
@@ -199,6 +205,11 @@ pub fn check_updates() -> (Option<String>, Option<Release>) {
 pub fn find_release(_: Target) -> Result<Release, String> {
     std::thread::sleep(Duration::from_millis(400));
     Ok(fake_release())
+}
+
+pub fn find_past(version: &str) -> Result<Release, String> {
+    std::thread::sleep(Duration::from_millis(400));
+    Ok(Release { version: version.into(), ..fake_release() })
 }
 
 pub fn job(_: &Zapret, job: Job, _: update::Cancel) -> JobDone {

@@ -9,7 +9,7 @@ use slint::{ComponentHandle, Model};
 use std::cell::{Cell, RefCell};
 use zcore::control::{Control, EditKind, Results};
 use zcore::dt::Dt;
-use zcore::flow_test::{Mode, flowseal_script};
+use zcore::flow_test::Mode;
 use zcore::sys;
 
 thread_local! {
@@ -40,6 +40,7 @@ pub fn connect(ui: &MainWindow) {
     p.on_only_quick(|| with(Control::setup_quick));
     p.on_mode(|dpi| with(|c| c.setup_mode(if dpi { Mode::Dpi } else { Mode::Standard })));
     p.on_show_details(|on| with(|c| c.setup_details(on)));
+    p.on_set_inside(|on| with(|c| c.setup_inside(on)));
     p.on_accept_vpn(|| with(Control::accept_tunnel));
     p.on_start(|| with(Control::start_pick));
     p.on_close(|| with(Control::close_setup));
@@ -124,7 +125,10 @@ pub fn sync(ui: &MainWindow, c: &mut Control) {
         } else {
             ""
         }.into());
-        p.set_lead(if s.check.as_ref().is_none_or(|x| c.flowseal_test(x)) && flowseal_script(&c.z).is_file() {
+        let can = c.can_flowseal(s.check.as_ref());
+        p.set_can_inside(can);
+        p.set_inside(s.inside);
+        p.set_lead(if can && !s.inside {
             t("Откроется окно теста Flowseal: он по очереди включит выбранные стратегии и проверит каждую. Ничего нажимать в нём не нужно. \
              Интернет может ненадолго прерываться.", "Flowseal's test window will open: it turns on the chosen strategies one by one and checks each. You don't need to press anything there. The connection may drop briefly.")
         } else {

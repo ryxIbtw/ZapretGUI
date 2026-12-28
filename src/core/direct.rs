@@ -334,7 +334,7 @@ fn ask_dns(card: &Card, name: &str) -> Option<Vec<Ipv4Addr>> {
     for wait in [500, 1500].map(Duration::from_millis) {
         let sent = card.dns.iter().take(3).filter(|s| udp.send_to(&query, (**s, 53)).is_ok()).count();
         while sent > 0 && start.elapsed() < wait {
-            udp.set_read_timeout(Some((wait - start.elapsed()).max(Duration::from_millis(1)))).ok()?;
+            udp.set_read_timeout(Some(wait.saturating_sub(start.elapsed()).max(Duration::from_millis(1)))).ok()?;
             let Ok((n, from)) = udp.recv_from(&mut buf) else { continue };
             let known = card.dns.iter().any(|s| IpAddr::V4(*s) == from.ip());
             if let Some(ips) = dns_answer(id, &buf[..n]).filter(|ips| known && !ips.iter().any(|ip| diag::is_fake(*ip))) {

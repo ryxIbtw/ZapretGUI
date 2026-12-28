@@ -15,9 +15,9 @@ const MAX_FILE: usize = 32 << 20;
 const FLAG: &str = "check_updates.enabled";
 
 /// Что переносится; путь к zapret, номер процесса и размер окна — нет.
-const ON_OFF: [&str; 12] = [
+const ON_OFF: [&str; 13] = [
     "CloseToTray", "Watchdog", "Simple", "AutoFix", "NotifyBroken", "GameQuiet", "IpsetAuto", "GuiAutoUpdate", "ZapretAutoUpdate", "Hotkey", "NoAnim",
-    "WeeklySummary",
+    "WeeklySummary", "PickInside",
 ];
 const OTHER: [&str; 20] = [
     "Strategy", "Theme", "Accent", "Lang", "Scale", "Tiles", "Actions", "Favorites", "Profiles", "ProfilesWs", "Profile", "NetProfiles", "Services",

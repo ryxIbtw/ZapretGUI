@@ -238,6 +238,8 @@ pub enum Verdict {
     Error,
     Ssl,
     Unsupported,
+    /// Не проверялось: стратегия уже показала, что не работает.
+    Skipped,
 }
 
 /// Итог одной проверки обычного режима — по тем же правилам, что у Flowseal.
@@ -285,35 +287,40 @@ fn threads() -> usize {
 
 pub fn run_standard(name: &str, targets: &[Target], way: &Way, cancelled: Cancel) -> PickResult {
     let curl = curl_available();
-    let all = sys::parallel(targets, threads(), |t| {
-        let mut v = Vec::new();
-        match &t.url {
-            Some(url) if curl => {
-                for (label, args) in TESTS {
-                    if cancelled() {
-                        break;
-                    }
-                    let args = format!(
-                        "-I -s -m {STD_TIMEOUT} --connect-timeout 2 -o NUL -w %{{http_code}} --show-error {args} \"{}\"",
-                        url.replace('"', "%22")
-                    );
-                    let mut r = curl_site(way, url, &args, STD_TIMEOUT);
-                    // YouTube WS (zapret 2) нарочно сбрасывает первое соединение с серверами видео, браузер просто повторяет запрос.
-                    // Так же и здесь: иначе то одна, то другая стратегия случайно теряет балл на googlevideo.com.
-                    if r.code != 0 && !cancelled() && host_of(url).to_lowercase().ends_with("googlevideo.com") {
-                        r = curl_site(way, url, &args, STD_TIMEOUT);
-                    }
-                    v.push((label, judge(&r)));
-                }
-            }
+    let test = |url: &str, (label, args): (&'static str, &str)| {
+        let args = format!(
+            "-I -s -m {STD_TIMEOUT} --connect-timeout 2 -o NUL -w %{{http_code}} --show-error {args} \"{}\"",
+            url.replace('"', "%22")
+        );
+        let mut r = curl_site(way, url, &args, STD_TIMEOUT);
+        // YouTube WS (zapret 2) нарочно сбрасывает первое соединение с серверами видео, браузер просто повторяет запрос.
+        // Так же и здесь: иначе то одна, то другая стратегия случайно теряет балл на googlevideo.com.
+        if r.code != 0 && !cancelled() && host_of(url).to_lowercase().ends_with("googlevideo.com") {
+            r = curl_site(way, url, &args, STD_TIMEOUT);
+        }
+        (label, judge(&r))
+    };
+    // сначала каждый сайт по одному разу: стратегию, с которой не открылось ничего нужного, дальше не мучаем
+    let mut all = sys::parallel(targets, threads(), |t| {
+        let first = match &t.url {
+            Some(url) if curl && !cancelled() => vec![test(url, TESTS[0])],
             Some(url) if !cancelled() => {
                 let ok = net::probe(url, Duration::from_secs(STD_TIMEOUT), way).is_some();
-                v.push(("HTTPS", if ok { Verdict::Ok } else { Verdict::Error }));
+                vec![("HTTPS", if ok { Verdict::Ok } else { Verdict::Error })]
             }
-            _ => {}
-        }
-        (v, if cancelled() || t.ping.is_empty() { None } else { ping(&t.ping, way) })
+            _ => Vec::new(),
+        };
+        (first, if cancelled() || t.ping.is_empty() { None } else { ping(&t.ping, way) })
     });
+    let skip = curl && hopeless(targets, &all.iter().map(|(v, _)| v.first().map(|v| v.1)).collect::<Vec<_>>());
+    if curl {
+        let rest = sys::parallel(targets, threads(), |t| {
+            let Some(url) = &t.url else { return Vec::new() };
+            let left = TESTS[1..].iter().take_while(|_| !cancelled());
+            left.map(|x| if skip { (x.0, Verdict::Skipped) } else { test(url, *x) }).collect()
+        });
+        all.iter_mut().zip(rest).for_each(|((v, _), rest)| v.extend(rest));
+    }
     let mut r = PickResult { name: name.into(), mode: Mode::Standard.name().into(), ..Default::default() };
     for (t, (tests, ping)) in targets.iter().zip(&all) {
         let mut line = format!("  {} : ", t.name);
@@ -323,6 +330,7 @@ pub fn run_standard(name: &str, targets: &[Target], way: &Way, cancelled: Cancel
                 Verdict::Error => "ERROR",
                 Verdict::Ssl => "SSL  ",
                 Verdict::Unsupported => "UNSUP",
+                Verdict::Skipped => "SKIP ",
             };
             *match v {
                 Verdict::Ok => &mut r.ok,
@@ -338,7 +346,47 @@ pub fn run_standard(name: &str, targets: &[Target], way: &Way, cancelled: Cancel
         line += &ping.map_or("| Ping: Timeout".into(), |ms| format!("| Ping: {ms} ms"));
         r.details.push(line);
     }
+    count_services(std::slice::from_mut(&mut r), targets);
     r
+}
+
+/// Ни YouTube, ни Discord не открылись с первого раза: такую стратегию всё равно не выберут, и ждать ещё восемь секунд незачем.
+/// first — чем кончилась первая проверка каждого сайта.
+pub fn hopeless(targets: &[Target], first: &[Option<Verdict>]) -> bool {
+    let mut needed = targets.iter().zip(first).filter(|(t, _)| t.url.as_ref().is_some_and(|u| service(u).is_some())).peekable();
+    needed.peek().is_some() && needed.all(|(_, v)| matches!(v, Some(Verdict::Error)))
+}
+
+/// Чей это адрес: YouTube (0), Discord (1) или другой.
+fn service(url: &str) -> Option<usize> {
+    let host = host_of(url).to_lowercase();
+    let is = |all: &[&str]| all.iter().any(|d| host.strip_suffix(d).is_some_and(|sub| sub.is_empty() || sub.ends_with('.')));
+    [&YOUTUBE, &DISCORD].iter().position(|all| is(*all))
+}
+
+const YOUTUBE: [&str; 5] = ["youtube.com", "youtu.be", "ytimg.com", "googlevideo.com", "ggpht.com"];
+const DISCORD: [&str; 5] = ["discord.com", "discord.gg", "discordapp.com", "discordapp.net", "discord.media"];
+
+/// Считает проверки YouTube и Discord отдельно — по строкам сайтов, своим или из отчёта Flowseal.
+/// targets — список, по которому шла проверка: имя сайта в нём человек мог выбрать любое, поэтому смотрим на адрес.
+pub fn count_services(results: &mut [PickResult], targets: &[Target]) {
+    for r in results.iter_mut().filter(|r| r.mode == Mode::Standard.name()) {
+        (r.yt_ok, r.yt_max, r.dc_ok, r.dc_max) = (0, 0, 0, 0);
+        for line in &r.details {
+            let Some((name, rest)) = line.split_once(':') else { continue };
+            let Some(url) = targets.iter().find(|t| t.name == name.trim()).and_then(|t| t.url.as_ref()) else { continue };
+            let (ok, max) = match service(url) {
+                Some(0) => (&mut r.yt_ok, &mut r.yt_max),
+                Some(_) => (&mut r.dc_ok, &mut r.dc_max),
+                None => continue,
+            };
+            // «HTTP:OK TLS1.2:ERROR TLS1.3:OK | Ping: 24 ms»
+            for (_, word) in rest.split('|').next().unwrap_or_default().split_whitespace().filter_map(|w| w.rsplit_once(':')) {
+                *max += 1;
+                *ok += i32::from(word == "OK");
+            }
+        }
+    }
 }
 
 // ---------- режим DPI (обрыв на 16–20 КБ) ----------
@@ -510,7 +558,7 @@ pub fn pick(z: &Zapret, list: &[String], mode: Mode, way: &Way, cancelled: Cance
         let out = pick_with(list, mode, bypass, cancelled, on, |name| {
             let mut r = run_standard(name, &targets, way, cancelled);
             // скорость решает только среди равных по проверкам и только если разница заметная (pick::rank)
-            if r.ok > 0 && !cancelled() {
+            if r.works() && !cancelled() {
                 r.speed_kbps = speed_sample(way, cancelled);
             }
             r
@@ -702,6 +750,7 @@ pub fn pick_flowseal(z: &Zapret, list: &[String], mode: Mode, cancelled: Cancel,
                     }
                 }
                 out.results = parse_flowseal_report(&read_text(report).unwrap_or_default(), list, mode);
+                count_services(&mut out.results, &load_targets(z));
             } else if !cancelled() {
                 out.error = Some(
                     t(

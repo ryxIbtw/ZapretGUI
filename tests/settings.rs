@@ -275,7 +275,7 @@ fn site_without_bypass() {
         assert!(f.c.site_check().unwrap().can_try_off, "{site}");
         f.c.effects();
         f.c.try_without_bypass();
-        let want = Effect::ProbeOff { url: format!("https://{site}"), strategy: "general (ALT)".into(), service: false };
+        let want = Effect::ProbeOff { url: Some(format!("https://{site}")), strategy: "general (ALT)".into(), service: false };
         assert_eq!(f.c.effects(), [want], "включится то, что работало, а не то, что выбрано");
         assert!(f.c.busy() && f.c.site_check().unwrap().busy);
         f.c.try_without_bypass(); // второй щелчок ничего не делает

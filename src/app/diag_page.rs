@@ -12,6 +12,7 @@ use slint::ComponentHandle;
 use zcore::diag::{HostsDiff, Item, Level};
 use zcore::dt::Dt;
 use zcore::journal::hide_profile;
+use zcore::net_check::speed_words;
 use zcore::pick::format_speed;
 use zcore::sys;
 
@@ -124,7 +125,7 @@ fn speed(a: &mut App) {
         match v {
             Some(v) => {
                 let mbit = format!("{:.1}", v * 8.0 / 1024.0).replace('.', ",");
-                a.diag.say(tf!("Скорость с серверов YouTube: около {} ({mbit} Мбит/с)", "Speed from YouTube servers: about {} ({mbit} Mbit/s)", format_speed(v)), 2);
+                a.diag.say(tf!("{} — примерно, по картинкам YouTube: около {} ({mbit} Мбит/с)", "{} — roughly, by YouTube images: about {} ({mbit} Mbit/s)", speed_words(v), format_speed(v)), 2);
             }
             None => a.diag.say(t("Серверы YouTube не ответили", "YouTube servers did not respond"), 5),
         }

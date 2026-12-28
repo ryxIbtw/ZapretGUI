@@ -154,6 +154,7 @@ pub fn sync(h: &Home, c: &mut Control) {
                 Some(BannerAction::Ws) => "YouTube WS",
                 Some(BannerAction::Diagnostics) => t("Подробнее", "Details"),
                 Some(BannerAction::Update(_)) => t("Обновить", "Update"),
+                Some(BannerAction::TryOff) => t("Проверить", "Check"),
                 None => "",
             }.into());
             h.set_banner_tone(tone(b.tone));
@@ -167,7 +168,7 @@ pub fn sync(h: &Home, c: &mut Control) {
             Tile::Autostart => t("включится сам, как служба", "turns on by itself, as a service"),
             Tile::Watchdog => t("перезапуск, если обход упал", "restart if the bypass crashes"),
             Tile::Ws => t("чинит загрузку видео", "fixes video loading"),
-            Tile::Game => t("для онлайн-игр", "for online games"),
+            Tile::Game => t("для заблокированных игр", "for blocked games"),
             Tile::Ipset => t("обход по IP-адресам", "bypass by IP address"),
             Tile::GuiStart => t("сразу свёрнутой в трей", "minimized to tray"),
             Tile::CloseToTray => t("выход — через значок в трее", "quit via the tray icon"),

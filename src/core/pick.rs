@@ -1,6 +1,7 @@
 //! Подбор стратегии: результат проверки одной стратегии, порядок «от лучшей» и история подборов.
 use super::dt::Dt;
-use super::{lang, read_text};
+use super::lang::{self, t};
+use super::read_text;
 use std::cmp::Reverse;
 use std::path::Path;
 
@@ -26,9 +27,13 @@ pub struct PickResult {
     pub ping_fail: i32,
     pub blocked: i32,
     pub total: i32,
-    // старый подбор (до 2.1) — нужен только для чтения истории
+    /// Прошедшие проверки YouTube и Discord: в старом подборе (до 2.1) из OLD_EACH, в новом — из yt_max и dc_max.
     pub yt_ok: i32,
     pub dc_ok: i32,
+    /// Сколько у YouTube и Discord было проверок. Нули — в списке нет таких сайтов, режим DPI или подбор до версии 4.5.
+    pub yt_max: i32,
+    pub dc_max: i32,
+    // старый подбор (до 2.1) — нужен только для чтения истории
     pub rounds: i32,
     pub samples: i32,
     pub total_ms: i64,
@@ -53,8 +58,24 @@ impl PickResult {
         }
     }
 
+    /// YouTube и Discord посчитаны отдельно от остальных сайтов.
+    pub fn split(&self) -> bool {
+        self.is_new() && self.yt_max + self.dc_max > 0
+    }
+
+    /// Открылось то, ради чего нужен обход. Google и Cloudflare не в счёт: они открываются и без него.
     pub fn works(&self) -> bool {
-        !self.failed && if self.is_new() { self.ok > 0 } else { self.yt_ok + self.dc_ok > 0 }
+        !self.failed && if self.is_new() && !self.split() { self.ok > 0 } else { self.yt_ok + self.dc_ok > 0 }
+    }
+
+    /// «YouTube 11/12, Discord 12/12», а если они не посчитаны отдельно — «успешно 35/36».
+    pub fn score(&self) -> String {
+        if !self.split() {
+            return format!("{}{}/{}", t("успешно ", "passed "), self.ok, self.total);
+        }
+        let one = |name: &str, ok: i32, max: i32| (max > 0).then(|| format!("{name} {ok}/{max}"));
+        let both = [one("YouTube", self.yt_ok, self.yt_max), one("Discord", self.dc_ok, self.dc_max)];
+        both.into_iter().flatten().collect::<Vec<_>>().join(", ")
     }
 
     /// 2 — прошла все проверки, 1 — частично, 0 — не работала.
@@ -69,11 +90,11 @@ impl PickResult {
     /// Тот же результат проверок без учёта скорости — «наравне».
     pub fn same_score(&self, b: &PickResult) -> bool {
         !self.failed && !b.failed && self.is_new() && b.is_new()
-            && (self.ok, self.ping_ok, self.blocked) == (b.ok, b.ping_ok, b.blocked)
+            && (self.ok, self.yt_ok, self.dc_ok, self.ping_ok, self.blocked) == (b.ok, b.yt_ok, b.dc_ok, b.ping_ok, b.blocked)
     }
 }
 
-/// Как у Flowseal: больше успешных проверок, при равенстве — больше ответов на пинг, потом заметно более быстрая.
+/// Как у Flowseal: больше успешных проверок (но сначала те, с которыми открылся YouTube или Discord), при равенстве — больше ответов на пинг, потом заметно более быстрая.
 /// Близкие по скорости остаются в порядке списка, неудачный замер — в конце равных.
 ///
 /// preferred — стратегия до подбора. Если у неё столько же успешных проверок, сколько у первой, первой идёт она:
@@ -84,7 +105,7 @@ pub fn rank(list: &[PickResult], preferred: Option<&str>) -> Vec<PickResult> {
         && res.first().is_some_and(PickResult::is_new)
         && let Some(i) = res.iter().position(|r| r.name == name)
         && !res[i].failed
-        && res[i].ok == res[0].ok
+        && (res[i].ok, res[i].works()) == (res[0].ok, res[0].works())
     {
         let p = res.remove(i);
         res.insert(0, p);
@@ -101,7 +122,7 @@ fn rank_core(list: &[PickResult]) -> Vec<PickResult> {
         });
         return all.into_iter().map(|(_, r)| r.clone()).collect();
     }
-    let score = |r: &PickResult| (r.failed, Reverse(r.ok), Reverse(r.ping_ok));
+    let score = |r: &PickResult| (r.failed, !r.works(), Reverse(r.ok), Reverse(r.ping_ok));
     all.sort_by(|(_, a), (_, b)| score(a).cmp(&score(b)).then(b.speed_kbps.total_cmp(&a.speed_kbps)));
     let mut res = Vec::with_capacity(all.len());
     for equal in all.chunk_by(|(_, a), (_, b)| score(a) == score(b)) {
@@ -175,6 +196,9 @@ fn parse_result(p: &[&str]) -> Option<PickResult> {
         r.mode = p[9].into();
         (r.ok, r.err, r.unsup) = (n(10)?, n(11)?, n(12)?);
         (r.ping_ok, r.ping_fail, r.blocked, r.total) = (n(13)?, n(14)?, n(15)?, n(16)?);
+        if p.len() >= 19 {
+            (r.yt_max, r.dc_max) = (n(17)?, n(18)?); // с версии 4.5; прежние версии эти столбцы не читают
+        }
     }
     Some(r)
 }
@@ -188,9 +212,10 @@ pub fn save_history(path: &Path, run: Run) -> std::io::Result<()> {
         for r in &run.results {
             let speed = format!("{:.1}", r.speed_kbps);
             s += &format!(
-                "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\r\n",
+                "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\r\n",
                 run.when, r.name.replace('\t', " "), r.failed as u8, r.yt_ok, r.dc_ok, r.rounds, r.samples, r.total_ms,
-                speed.trim_end_matches(".0"), r.mode, r.ok, r.err, r.unsup, r.ping_ok, r.ping_fail, r.blocked, r.total
+                speed.trim_end_matches(".0"), r.mode, r.ok, r.err, r.unsup, r.ping_ok, r.ping_fail, r.blocked, r.total,
+                r.yt_max, r.dc_max
             );
         }
     }

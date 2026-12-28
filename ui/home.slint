@@ -94,7 +94,9 @@ export component Power inherits Rectangle {
         stroke: Home.on ? Theme.on-accent : Theme.text; stroke-width: root.size * 0.028;
     }
     if Home.busy : Rectangle {
-        property <int> step: Theme.still ? 0 : mod(floor(animation-tick() / 110ms), 8);
+        // шаги по таймеру, а не animation-tick(): тот перерисовывал бы окно каждый кадр, а подбор идёт минутами
+        property <int> step;
+        Timer { interval: 110ms; running: !Theme.still; triggered => { step = mod(step + 1, 8); } }
         property <length> dot: root.size * 0.077;
         for i in 8 : Rectangle {
             x: parent.width / 2 + root.size * 0.205 * cos(i * 45deg) - dot / 2;
@@ -113,8 +115,10 @@ export component SiteCard inherits Press {
         x: 16px; width: 9px; height: 9px; border-radius: 4.5px;
         background: Home.checking && site.text == "" ? Theme.dim : Home.tone(site.tone);
         drop-shadow-blur: 10px; drop-shadow-color: site.tone >= 2 ? Theme.neon(self.background, 0.8) : transparent;
-        // пока идёт проверка, точка мигает
-        opacity: Home.checking && !Theme.still ? 0.35 + 0.65 * abs(cos(animation-tick() / 900ms * 180deg)) : 1;
+        // пока идёт проверка, точка мигает: восемь шагов за 0,9 секунды, а не каждый кадр
+        property <int> step;
+        opacity: Home.checking && !Theme.still ? 0.35 + 0.65 * abs(cos(step * 22.5deg)) : 1;
+        Timer { interval: 112ms; running: Home.checking && !Theme.still; triggered => { dot.step = mod(dot.step + 1, 8); } }
     }
     VerticalLayout {
         x: 38px; width: parent.width - 48px; padding-top: 11px; padding-bottom: 11px;

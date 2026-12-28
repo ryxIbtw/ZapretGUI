@@ -103,14 +103,21 @@ pub fn zapret_release() -> Result<Release, String> {
 /// Релиз, из которого возвращать пропавшие файлы: той же версии, что стоит в папке. Не нашёлся — последний.
 pub fn release_for(z: &Zapret) -> Result<Release, String> {
     if let Some(v) = same_version(z) {
-        match text(&format!("{ZAPRET_API}/tags/{v}")) {
-            Ok(s) => return parse_zapret(&s),
-            Err(e) if e == "HTTP 404" => {}
-            Err(e) => return Err(e),
+        match zapret_at(&v) {
+            Err(e) if e == NOT_FOUND => {}
+            r => return r,
         }
     }
     zapret_release()
 }
+
+/// Релиз zapret с этим номером.
+pub fn zapret_at(version: &str) -> Result<Release, String> {
+    parse_zapret(&text(&format!("{ZAPRET_API}/tags/{version}"))?)
+}
+
+/// Такого релиза на GitHub нет.
+pub const NOT_FOUND: &str = "HTTP 404";
 
 /// Номер релиза, который стоит в папке. None — узнать нельзя.
 pub fn same_version(z: &Zapret) -> Option<String> {
@@ -387,12 +394,27 @@ fn replace(z: &Zapret, p: &Package, rels: &[PathBuf], moved: &mut Moved, touched
     let version = z.version();
     let archive = format!("v{}", if version.is_empty() { "unknown" } else { &version });
     let mut own = Vec::new();
+    // возврат с zapret 2 на 1.x: по этим файлам папка считалась бы второй версией
+    if !to_v2 {
+        for name in ["bin\\winws2.exe", "lua"] {
+            let from = z.root.join(name);
+            if !from.exists() {
+                continue;
+            }
+            let dir = z.root.join("old-strategies").join(&archive);
+            fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+            let last = from.file_name().unwrap_or_default().to_string_lossy().to_string();
+            let to = (1..).map(|i| dir.join(if i == 1 { last.clone() } else { format!("{last} ({i})") })).find(|p| !p.exists()).unwrap_or_default();
+            fs::rename(&from, &to).map_err(|e| format!("{name}: {e}"))?;
+            moved.push((from, to));
+        }
+    }
     // стратегии, которых больше нет в релизе, не удаляются, а переносятся в old-strategies\v<старая версия>
     for s in z.strategies() {
         let text = z.strategy_text(&s).unwrap_or_default();
         let mine = is_own(&text);
-        // чужие .bat не трогаем; свои остаются — кроме написанных для zapret 1.x при переходе на zapret 2: там другой формат
-        let outdated = to_v2 && !text.to_lowercase().contains("winws2");
+        // чужие .bat не трогаем; свои остаются — кроме написанных для другого поколения zapret: у 1.x и 2 разный формат
+        let outdated = to_v2 != text.to_lowercase().contains("winws2");
         if fresh.contains(&s.to_lowercase()) || !mine && !s.to_lowercase().starts_with("general") || mine && !outdated {
             continue;
         }

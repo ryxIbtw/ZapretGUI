@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use zcore::control::*;
 use zcore::dt::Dt;
+use zcore::pick::{PickResult, Run, save_history, when_text};
 use zcore::prefs::Prefs;
 use zcore::stats::{Service, StatsFile};
 use zcore::zapret::Zapret;
@@ -516,6 +517,7 @@ fn checks_past_vpn_count() {
     f.pass(61);
     f.sites(GOOD);
     assert!(!f.c.headline().sub.contains("VPN"));
+    assert!(f.notices().contains(&"Без VPN: YouTube не открывается".to_string()), "{:?}", f.notices());
     // выключатель в настройках
     assert!(f.c.checks_past_vpn());
     f.c.press_setting(Setting::PastVpn);
@@ -546,6 +548,114 @@ fn auto_recovery_goes_through_strategies() {
     f.sites(GOOD);
     assert_eq!(f.c.selected, "general (ALT)");
     assert!(f.journal().contains("заработало на стратегии general (ALT)"));
+}
+
+/// Лучшие по прошлым подборам идут раньше избранных и остальных.
+#[test]
+fn auto_recovery_starts_with_the_best() {
+    let mut f = Fake::new("fixbest", "AutoFix=1|Favorites=general (ALT10)", Seen::default());
+    let r = |name: &str, yt: i32| PickResult { name: name.into(), mode: "std".into(), ok: yt, yt_ok: yt, yt_max: 12, total: 12, ..Default::default() };
+    let run = Run { when: when_text(f.now.add_days(-1)), results: vec![r("general (ALT)", 0), r("general", 12), r("general (ALT2)", 11)] };
+    save_history(&f.c.prefs.data_dir().join("pick-history.tsv"), run).unwrap();
+    f.run(NO_YT);
+    for _ in 0..4 {
+        f.pass(61);
+        f.sites(NO_YT);
+    }
+    let mut tried = vec![f.c.selected.clone()];
+    for pid in 8..10 {
+        f.up(pid);
+        f.pass(6);
+        f.sites(NO_YT);
+        f.pass(61);
+        f.sites(NO_YT);
+        tried.push(f.c.selected.clone());
+    }
+    assert_eq!(tried, ["general (ALT2)", "general (ALT10)", "general (ALT)"]);
+}
+
+/// Включён VPN, проверки идут мимо него: стратегию не перебирать, пока он не выключится.
+#[test]
+fn auto_recovery_waits_for_vpn() {
+    let mut f = Fake::new("fixvpn", "AutoFix=1", Seen::default());
+    f.run(GOOD);
+    for _ in 0..12 {
+        f.pass(61);
+        f.answer(Sites { ms: NO_YT.to_vec(), net: true, past: true, ..Default::default() });
+    }
+    assert_eq!((f.c.selected.as_str(), f.notices()), ("general", vec!["Без VPN: YouTube не открывается".to_string()]));
+    f.pass(61);
+    assert_eq!(f.sites(NO_YT).last(), Some(&start("general (ALT)")), "VPN выключили — можно чинить");
+}
+
+/// Нет интернета: программа сама выключает обход на несколько секунд и говорит, мешает ли он.
+#[test]
+fn no_internet_check() {
+    let none = || Sites { ms: vec![None; 6], ..Default::default() };
+    let begin = |name: &str, ipset: &str| {
+        let mut f = Fake::new(name, "", Seen::default());
+        fs::write(f.dir.join(r"lists\ipset-all.txt"), ipset).unwrap();
+        f.run(GOOD);
+        f.pass(61);
+        f.answer(none());
+        assert!(f.c.top_banner().is_none(), "один сбой — ещё не повод");
+        f.pass(61);
+        f.answer(none());
+        assert_eq!(f.c.top_banner().unwrap().0.action, Some(BannerAction::TryOff));
+        f.c.banner_action(f.now);
+        assert_eq!(f.drain(), [Effect::ProbeOff { url: None, strategy: "general".into(), service: false }]);
+        assert!(f.c.busy() && f.c.top_banner().is_none());
+        f
+    };
+    let off = |ms, again| OffProbe { ms, again, vpn: None };
+    let end = |f: &mut Fake, p: OffProbe| {
+        f.c.probed_off(f.now, &p, Ok(Some(7)), &f.seen);
+        assert!(!f.c.busy() && f.c.running());
+        f.drain()
+    };
+
+    // мешает обход: сказано прямо, и следующая такая же проверка ответ не стирает
+    let mut f = begin("net1", "1.2.3.0/24");
+    end(&mut f, off(Some(40), None));
+    let shown = |f: &Fake| f.c.top_banner().map(|(b, _)| (b.text.clone(), b.action));
+    let first = shown(&f).unwrap();
+    assert!(first.0.contains("мешает обход") && first.1 == Some(BannerAction::Pick), "{first:?}");
+    f.pass(6);
+    f.answer(none());
+    f.pass(61);
+    f.answer(none());
+    assert_eq!(shown(&f), Some(first));
+    f.pass(61);
+    f.sites(GOOD);
+    assert_eq!(shown(&f), None, "интернет вернулся");
+
+    // пустой список — это «Все IP»: чаще всего виноват он
+    let mut f = begin("net5", "");
+    end(&mut f, off(Some(40), None));
+    assert!(shown(&f).unwrap().0.contains("«Все IP»") && shown(&f).unwrap().1.is_none());
+
+    // дело не в обходе; после нового включения можно спросить снова
+    let mut f = begin("net2", "");
+    end(&mut f, off(None, None));
+    assert!(shown(&f).unwrap().0.contains("дело не в нём") && shown(&f).unwrap().1.is_none());
+    f.c.toggle();
+    f.down();
+    assert_eq!(shown(&f), None);
+
+    // случайный сбой
+    let mut f = begin("net3", "");
+    let e = end(&mut f, off(Some(40), Some(50)));
+    assert!(shown(&f).is_none() && e.iter().any(|e| matches!(e, Effect::Say(s, false) if s.contains("случайный сбой"))));
+
+    // что включать обратно, неизвестно — не предлагать
+    let mut f = Fake::new("net4", "RunPid=1", Seen { pids: vec![7], ..Default::default() });
+    f.c.launched("4");
+    f.drain();
+    for _ in 0..3 {
+        f.answer(none());
+        f.pass(61);
+    }
+    assert!(f.c.running() && shown(&f).is_none());
 }
 
 #[test]

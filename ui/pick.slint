@@ -1,5 +1,5 @@
 import { Theme, Label, Icon, L } from "theme.slint";
-import { Press, Pill, Link, Modal, Choice, Push } from "widgets.slint";
+import { Press, Pill, Link, Modal, Choice, Push, Switch } from "widgets.slint";
 import { Home } from "home.slint";
 
 export struct PickCell { text: string, tone: int }
@@ -27,6 +27,10 @@ export global Pick {
     in property <bool> quick-on;
     in property <string> all-hint;
     in property <string> quick-hint;
+    // проверять в самой программе, а не в окне теста Flowseal; can-inside — есть из чего выбирать
+    in property <bool> can-inside;
+    in property <bool> inside;
+    callback set-inside(bool);
     callback show-details(bool);
     callback flip(int);
     callback all(bool);
@@ -117,6 +121,21 @@ export component SetupBox inherits Modal {
                 title: L.t("DPI (обрыв на 16–20 КБ)", "DPI (16–20 KB freeze)"); enabled: Pick.can-dpi; on: Pick.dpi; clicked => { Pick.mode(true); }
                 hint: L.t("серверы из списка hyperion-cs; IPSet на время станет «все IP»", "servers from the hyperion-cs list; IPSet becomes “any IP” meanwhile");
             }
+        }
+        if Pick.can-inside : Rectangle {
+            height: 52px; border-radius: 12px;
+            property <bool> lit: where.has-hover || where-keys.lit;
+            background: Theme.hover;
+            border-width: 1px; border-color: Theme.neon(Theme.accent, lit ? 0.6 : 0);
+            animate border-color { duration: Theme.quick; }
+            where := TouchArea { mouse-cursor: pointer; clicked => { Pick.set-inside(!Pick.inside); } }
+            where-keys := Push { go => { Pick.set-inside(!Pick.inside); } }
+            VerticalLayout {
+                x: 0; width: parent.width - 66px; padding: 8px; padding-left: 14px; spacing: 1px;
+                Label { text: L.t("Проверять прямо в программе", "Test inside the app"); height: 18px; }
+                Label { text: L.t("без окна Flowseal; нерабочие стратегии отсеиваются быстрее", "no Flowseal window; strategies that don't work are dropped sooner"); font-size: 12px; color: Theme.muted; overflow: elide; }
+            }
+            Switch { x: parent.width - 58px; on: Pick.inside; }
         }
         if Pick.note != "" : Notice { text: Pick.note; ink: Theme.accent; }
         if Pick.warning != "" : Notice { text: Pick.warning; link: Pick.can-accept ? L.t("Исключения настроены, больше не спрашивать", "Exclusions are set, don't ask again") : ""; clicked => { Pick.accept-vpn(); } }

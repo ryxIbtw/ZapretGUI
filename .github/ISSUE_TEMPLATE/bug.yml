@@ -23,7 +23,7 @@ body:
     id: versions
     attributes:
       label: Версии / Versions
-      placeholder: ZapretGUI 4.4.0 · zapret 2.0.0 · Windows 11 25H2
+      placeholder: ZapretGUI 4.5.0 · zapret 2.0.0 · Windows 11 25H2
     validations:
       required: true
   - type: textarea

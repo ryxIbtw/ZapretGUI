@@ -152,6 +152,29 @@ fn update_to_v2_moves_own_strategies() {
     assert_eq!(t.text("чужой.bat"), "echo hi");
 }
 
+/// Возврат с zapret 2 на 1.x: файлы, по которым узнаётся вторая версия, и свои стратегии для неё уходят в old-strategies.
+#[test]
+fn back_from_v2_to_v1() {
+    let (t, z) = old_zapret("back");
+    let own2 = ":: ZapretGUI-custom\r\n".to_string() + &bat("winws2.exe", "own");
+    t.put("service.bat", &service("2.0.0")).put("bin/winws2.exe", "two").put("lua/blobs.lua", "lua").put("general (моя 2).bat", &own2);
+    assert_eq!((z.generation(), z.version()), (Some(2), "2.0.0".into()));
+    let before = t.all();
+
+    // не вышло — всё как было, вместе с папкой lua
+    let lock = fs::OpenOptions::new().read(true).share_mode(1).open(t.0.join("lists/list-general.txt")).unwrap();
+    assert!(apply(&z, &package(&t, "winws.exe", "1.9.0")).unwrap_err().contains("Прежняя версия zapret возвращена"));
+    drop(lock);
+    assert_eq!(t.all(), before);
+
+    assert_eq!(apply(&z, &package(&t, "winws.exe", "1.9.0")).unwrap(), ["general (моя 2)"]);
+    assert_eq!((z.generation(), z.version(), z.is_v2()), (Some(1), "1.9.0".into(), false));
+    let old = ["winws2.exe", "lua/blobs.lua"].map(|f| t.text(&format!("old-strategies/v2.0.0/{f}")));
+    assert_eq!(old, ["two", "lua"]);
+    assert!(t.0.join("general (моя).bat").exists() && t.text("old-strategies/v2.0.0-custom/general (моя 2).bat").contains("winws2"));
+    assert_eq!(["lists/list-general-user.txt", "lists/ipset-all.txt"].map(|f| t.text(f)), ["my.com", "1.2.3.4"]);
+}
+
 /// Файл занят посреди обновления: всё возвращается, как было, и обход включается снова.
 #[test]
 fn failed_update_is_undone() {
@@ -576,6 +599,50 @@ fn previous_version() {
     assert_eq!((f.c.effects(), f.c.prefs.get_or("GuiAutoUpdate", "")), (vec![Effect::Exit(true)], "0".into()));
 }
 
+/// Прошлый zapret запоминается при обновлении; после возврата программа не ставит новый сама и не напоминает о нём.
+#[test]
+fn previous_zapret() {
+    let mut f = control("zback", "ZapretAutoUpdate=1", true);
+    f.c.press_setting(Setting::ZapretBack);
+    assert!(f.says("неизвестна"));
+    let done = |f: &mut Fake, v: &str| {
+        f.c.strategy_news();
+        apply(&f.c.z, &package(&f.t, "winws.exe", v)).unwrap();
+        f.c.job_done(Dt::now(), JobDone::default(), &f.seen);
+        while f.c.dialog().is_some() {
+            f.c.answer(Dt::now(), 0);
+        }
+    };
+    f.c.release_found(Target::Zapret, false, Ok(rel("1.9.1", true)));
+    f.yes();
+    assert!(f.c.headline().title.contains("Обновляю"));
+    done(&mut f, "1.9.1");
+    assert_eq!(f.c.prefs.get_or("ZapretPrev", ""), "1.9.0");
+
+    f.c.effects();
+    f.c.press_setting(Setting::ZapretBack);
+    f.c.press_setting(Setting::ZapretBack); // второй щелчок ничего не делает
+    let asked: Vec<_> = f.c.effects().into_iter().filter(|e| matches!(e, Effect::FindPast(_))).collect();
+    assert_eq!(asked, [Effect::FindPast("1.9.0".into())]);
+    f.c.past_found(Err(NOT_FOUND.into()));
+    assert!(f.says("на GitHub больше нет") && f.c.dialog().is_none());
+    f.c.past_found(Ok(rel("1.9.0", true)));
+    let text = f.c.dialog().unwrap().text.clone();
+    assert!(text.contains("v1.9.0 вместо v1.9.1") && text.contains("Автообновление zapret выключится"), "{text}");
+    f.c.answer(Dt::now(), 0);
+    assert!(!f.c.busy(), "отказ ничего не меняет");
+    f.c.past_found(Ok(rel("1.9.0", true)));
+    f.yes();
+    assert!(f.c.headline().title.contains("Возвращаю"));
+    done(&mut f, "1.9.0");
+    let p = |n: &str| f.c.prefs.get_or(n, "");
+    assert_eq!((p("ZapretAutoUpdate"), p("ZapretPrev"), p("ZapretSkip")), ("0".into(), String::new(), "1.9.1".into()));
+    f.c.updates_seen(Some("1.9.1".into()), None);
+    assert!(f.c.new_zapret().is_none() && f.c.top_banner().is_none());
+    f.c.updates_seen(Some("1.9.2".into()), None);
+    assert_eq!(f.c.new_zapret(), Some("1.9.2"), "следующую версию предложить можно");
+}
+
 #[test]
 fn remove_everything_asks_twice() {
     let mut f = control("remove", "", true);
@@ -674,11 +741,11 @@ fn old_strategies_and_rows() {
     f.yes();
     assert_eq!(f.c.effects(), [Effect::Recycle(f.t.0.join("old-strategies"), 2)]);
     let rows = f.c.settings(3);
-    assert_eq!((TABS.len(), rows.len(), rows[9].id), (4, 10, Setting::More), "редкие спрятаны");
+    assert_eq!((TABS.len(), rows.len(), rows[10].id), (4, 11, Setting::More), "редкие спрятаны");
     assert!(!rows.iter().any(|r| r.id == Setting::Portable));
     f.c.press_setting(Setting::More);
     let rows = f.c.settings(3);
-    assert_eq!(rows.len(), 14);
+    assert_eq!(rows.len(), 15);
     assert_eq!(rows.iter().find(|r| r.id == Setting::Portable).unwrap().look, Look::Switch(true));
 }
 
@@ -799,12 +866,34 @@ fn game_helper() {
     let mut f = begin("game2");
     step(&mut f, 2, true);
     assert_eq!(step(&mut f, 1, true), start);
-    assert_eq!(state(&f).1, Ipset::None);
+    assert_eq!((state(&f).0, state(&f).1), (GameMode::Udp, Ipset::None), "фильтр не виноват и уже вернулся");
     step(&mut f, 2, true);
     assert!(f.c.dialog().unwrap().text.contains("игре мешает IPSet"));
     assert_eq!(step(&mut f, 0, true), start);
     assert_eq!(state(&f), was);
     assert_eq!(f.t.text("lists/ipset-all.txt"), "1.2.3.0/24\r\n");
+
+    // виновник IPSet остаётся выключенным — и только он
+    let mut f = begin("game8");
+    step(&mut f, 2, true);
+    step(&mut f, 1, true);
+    step(&mut f, 2, true);
+    f.c.answer(Dt::now(), 1);
+    assert!(f.c.effects().iter().any(|e| matches!(e, Effect::Say(s, false) if s.contains("IPSet остался выключенным"))));
+    assert_eq!(state(&f), (GameMode::Udp, Ipset::None, String::new()));
+
+    // пока помощник ждёт ответа, обход не переключить ни кнопкой, ни командой, ни сменой сети
+    let mut f = begin("game9");
+    step(&mut f, 2, true);
+    f.c.toggle();
+    f.c.command_line(3);
+    f.c.command_line(2);
+    f.c.pause(Dt::now(), 15);
+    f.c.select("general (OLD)");
+    let e = f.c.effects();
+    assert!(e.len() == 5 && e.iter().all(|e| matches!(e, Effect::Say(s, true) if s.contains("ответьте на вопрос"))), "{e:?}");
+    assert!(!f.c.network(Some(("k".into(), "Дом".into()))), "о сети спросить позже");
+    assert!(f.c.dialog().unwrap().text.starts_with("Шаг 2 из 3."));
 
     // виновата стратегия
     let mut f = begin("game3");

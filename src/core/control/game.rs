@@ -38,6 +38,18 @@ impl Control {
         self.help.is_some()
     }
 
+    /// То же, но с ответом человеку: обход сейчас переключает помощник, и другие кнопки сбили бы проверку.
+    pub(super) fn help_first(&mut self) -> bool {
+        if self.helping() {
+            let text = t(
+                "Идёт проверка «Игра сломалась». Сначала ответьте на вопрос в окне программы",
+                "The “game is broken” check is running. First answer the question in the app window",
+            );
+            self.say(text, true);
+        }
+        self.helping()
+    }
+
     pub fn game_help(&mut self) {
         if self.busy() || self.helping() {
             return;
@@ -79,7 +91,7 @@ impl Control {
                 let (name, why) = match what {
                     Try::Game => (
                         t("игровой фильтр", "the game filter"),
-                        t("Без него обход не трогает порты игр. Если голос в Discord перестанет подключаться, включите фильтр снова.", "Without it the bypass leaves game ports alone. If Discord voice stops connecting, turn the filter on again."),
+                        t("Без него обход не трогает порты игр. YouTube и Discord он не нужен.", "Without it the bypass leaves game ports alone. YouTube and Discord don't need it."),
                     ),
                     _ => (
                         "IPSet",
@@ -90,10 +102,11 @@ impl Control {
                 let text = tf!("Нашлось: игре мешает {name}.\n\n{why}", "Found it: {name} gets in the game's way.\n\n{why}");
                 self.ask_dialog(TITLE.get(), text, &[t("Вернуть как было", "Put it back"), t("Оставить выключенным", "Keep it off")], About::Game(Ask::Keep(what)));
             }
-            (Ask::Keep(_), _) => {
+            (Ask::Keep(what), _) => {
                 self.help = None;
                 self.save(SAVED, "");
-                self.say(t("Готово: обход включён, а игре он не мешает", "Done: the bypass is on and doesn't disturb the game"), false);
+                let name = if what == Try::Game { t("игровой фильтр", "the game filter") } else { "IPSet" };
+                self.say(tf!("Готово: {name} остался выключенным, остальное как было", "Done: {name} stays off, the rest is as it was"), false);
             }
             (Ask::Strategy, 1) => self.open_setup(now),
             (Ask::Strategy, _) => {}
@@ -133,12 +146,9 @@ impl Control {
         let (n, total) = (h.total - h.left.len(), h.total);
         let done = match what {
             Try::Bypass => Ok(()),
-            Try::Game => {
-                let mut g = self.z.game();
-                g.mode = GameMode::Disabled;
-                self.z.set_game(&g).map_err(|e| e.to_string())
-            }
-            Try::Ipset => self.z.set_ipset(Ipset::None),
+            Try::Game => self.set_game_mode(GameMode::Disabled),
+            // фильтр не виноват: вернуть его, чтобы выключенным остался только IPSet
+            Try::Ipset => self.saved_help().map_or(Ok(()), |(mode, _)| self.set_game_mode(mode)).and_then(|()| self.z.set_ipset(Ipset::None)),
         };
         if let Err(e) = done {
             self.end_help();
@@ -166,14 +176,24 @@ impl Control {
         }
     }
 
+    /// Настройки, которые были до помощника.
+    fn saved_help(&self) -> Option<(GameMode, Ipset)> {
+        let saved = self.prefs.get_or(SAVED, "");
+        let (game, ipset) = saved.split_once('|')?;
+        Some((GameMode::from_name(game)?, Ipset::from_name(ipset)?))
+    }
+
+    fn set_game_mode(&self, mode: GameMode) -> Result<(), String> {
+        let mut g = self.z.game();
+        g.mode = mode;
+        self.z.set_game(&g).map_err(|e| e.to_string())
+    }
+
     /// Возвращает записанные настройки. true — что-то изменилось.
     fn put_back(&mut self) -> bool {
-        let saved = self.prefs.get_or(SAVED, "");
-        let Some((game, ipset)) = saved.split_once('|').and_then(|(g, i)| Some((GameMode::from_name(g)?, Ipset::from_name(i)?))) else { return false };
-        let mut g = self.z.game();
-        let changed = g.mode != game || self.z.ipset_mode() != ipset;
-        g.mode = game;
-        let done = self.z.set_game(&g).map_err(|e| e.to_string()).and(self.z.set_ipset(ipset));
+        let Some((game, ipset)) = self.saved_help() else { return false };
+        let changed = self.z.game().mode != game || self.z.ipset_mode() != ipset;
+        let done = self.set_game_mode(game).and(self.z.set_ipset(ipset));
         match done {
             Ok(()) => self.save(SAVED, ""),
             Err(e) => self.say(e, true), // запись осталась: программа попробует снова при запуске

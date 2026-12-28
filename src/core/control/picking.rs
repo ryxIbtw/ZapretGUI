@@ -2,7 +2,7 @@
 use super::*;
 use crate::flow_test::{self, Event, Mode, Outcome};
 use crate::pick::{self, PickResult, Run, levels_for, load_history, rank, save_history};
-use crate::{diag, read_text};
+use crate::{diag, read_text, tf};
 use std::path::PathBuf;
 
 /// Сколько прошлых подборов видно точками в таблице результатов.
@@ -34,6 +34,8 @@ pub struct Setup {
     pub check: Option<PickCheck>,
     /// Показаны режимы и список стратегий, а не только «Проверить все» и «Быстро».
     pub details: bool,
+    /// Человек выбрал проверять в самой программе, а не в окне теста Flowseal.
+    pub inside: bool,
 }
 
 /// Идущий подбор.
@@ -113,6 +115,8 @@ pub fn conclude(z: &Zapret, out: Outcome, prev: &str) -> Picked {
         // первой — та, которую назвал лучшей сам тест Flowseal
         let best = read_text(r).ok().and_then(|s| flow_test::flowseal_best(&s));
         ranked = flow_test::put_first(ranked, best.as_deref());
+        // он считает и Google, и Cloudflare: его лучшая могла не открыть ни YouTube, ни Discord
+        ranked.sort_by_key(|r| !r.works());
     } else if !ranked.is_empty() {
         let best = ranked.iter().find(|r| r.works()).map(|r| r.name.as_str());
         let vpn = if out.past { None } else { diag::tunnel_vpn() };
@@ -142,7 +146,15 @@ impl Results {
         }
     }
 
+    /// YouTube и Discord посчитаны отдельно.
+    fn split(&self) -> bool {
+        self.ranked.iter().any(PickResult::split)
+    }
+
     pub fn columns(&self) -> Vec<&'static str> {
+        if self.split() {
+            return vec!["YouTube", "Discord", t("Всего", "Total"), t("Пинг", "Ping"), t("Скорость", "Speed")];
+        }
         let mut c = vec![t("Успешно", "Passed"), t("Ошибки", "Errors"), t("Нет TLS", "No TLS")];
         match self.mode() {
             "" => return vec!["YouTube", "Discord", t("Отклик", "Ping"), t("Скорость", "Speed")],
@@ -158,7 +170,7 @@ impl Results {
 
     pub fn rows(&self) -> Vec<ResultRow> {
         let best = self.best();
-        let old = self.mode().is_empty();
+        let (old, split) = (self.mode().is_empty(), self.split());
         self.ranked
             .iter()
             .enumerate()
@@ -169,7 +181,7 @@ impl Results {
                     place: if tie { "=1".into() } else { (i + 1).to_string() },
                     tie,
                     works: r.works(),
-                    cells: cells(r, old),
+                    cells: cells(r, old, split),
                     dots: levels_for(&r.name, &self.past, DOTS),
                 }
             })
@@ -182,7 +194,18 @@ impl Results {
         if self.partial {
             s += t("Подбор прерван, показаны проверенные стратегии. ", "Testing was stopped; showing tested strategies. ");
         }
+        let split: Vec<_> = self.ranked.iter().filter(|r| r.split()).collect();
+        let none = |ok: fn(&PickResult) -> i32, max: fn(&PickResult) -> i32| split.iter().any(|r| max(r) > 0) && split.iter().all(|r| ok(r) == 0);
+        for (name, closed) in [("YouTube", none(|r| r.yt_ok, |r| r.yt_max)), ("Discord", none(|r| r.dc_ok, |r| r.dc_max))] {
+            if closed {
+                s += &tf!("{name} не открылся ни с одной стратегией. ", "{name} didn't open with any strategy. ");
+            }
+        }
         s += match self.mode() {
+            _ if self.split() => t(
+                "Лучшая — у которой больше всего успешных проверок. «Всего» — вместе с Google и Cloudflare, они открываются и без обхода. ",
+                "Best = most passed checks. “Total” includes Google and Cloudflare, which open without the bypass too. ",
+            ),
             "dpi" => t(
                 "«Обрыв» — сервер принял данные и замолчал: признак блокировки на 16–20 КБ. ",
                 "“Freeze” — the server took the data and went silent (16–20 KB block). ",
@@ -209,6 +232,9 @@ impl Results {
             s += &format!("{}. {} — ", i + 1, r.name);
             if r.is_new() {
                 s += &format!("{}/{}{}", r.ok, r.total, t(" успешно", " passed"));
+                if r.split() {
+                    s += &format!(", {}", r.score());
+                }
                 if r.mode == "std" {
                     s += &format!("{}{}/{}", t(", пинг ", ", ping "), r.ping_ok, r.ping_ok + r.ping_fail);
                 }
@@ -225,7 +251,7 @@ impl Results {
     }
 }
 
-fn cells(r: &PickResult, old: bool) -> Vec<Cell> {
+fn cells(r: &PickResult, old: bool, split: bool) -> Vec<Cell> {
     let ratio = |ok: i32, max: i32| if ok >= max && max > 0 { Tone::Good } else if ok > 0 { Tone::Warn } else { Tone::Danger };
     let count = |n: i32, bad: Tone| cell(n.to_string(), if n > 0 { bad } else { Tone::Muted });
     let of = |ok: i32, max: i32| cell(format!("{ok}/{max}"), ratio(ok, max));
@@ -236,6 +262,10 @@ fn cells(r: &PickResult, old: bool) -> Vec<Cell> {
     if old {
         let ms = if r.samples > 0 { format!("{}{}", r.total_ms / i64::from(r.samples), t(" мс", " ms")) } else { "—".into() };
         return vec![of(r.yt_ok, pick::OLD_EACH), of(r.dc_ok, pick::OLD_EACH), cell(ms, Tone::Muted), speed];
+    }
+    if split {
+        let one = |ok: i32, max: i32| if max > 0 { of(ok, max) } else { cell("—", Tone::Muted) };
+        return vec![one(r.yt_ok, r.yt_max), one(r.dc_ok, r.dc_max), of(r.ok, r.total), of(r.ping_ok, r.ping_ok + r.ping_fail), speed];
     }
     let mut c = vec![of(r.ok, r.total), count(r.err, Tone::Danger), count(r.unsup, Tone::Warn)];
     if r.mode == "dpi" {
@@ -273,6 +303,7 @@ impl Control {
             sites: (own.as_ref().map_or_else(|| flow_test::load_targets(&self.z).len(), Vec::len), own.is_some()),
             check: None,
             details: self.prefs.flag("PickDetails", false),
+            inside: self.prefs.flag("PickInside", false),
         });
         self.out.push(Effect::CheckPick);
     }
@@ -306,6 +337,14 @@ impl Control {
         if let Some(s) = &mut self.setup {
             s.details = on;
             self.save("PickDetails", if on { "1" } else { "0" });
+        }
+    }
+
+    /// Проверять в самой программе или в окне теста Flowseal: выбор запоминается.
+    pub fn setup_inside(&mut self, on: bool) {
+        if let Some(s) = &mut self.setup {
+            s.inside = on;
+            self.save("PickInside", if on { "1" } else { "0" });
         }
     }
 
@@ -455,16 +494,15 @@ impl Control {
         }
         self.setup = None;
         let mode = if check.curl { s.mode } else { Mode::Standard };
-        // подбор идёт в окне теста Flowseal; встроенный — если теста нет (старый zapret), нет curl или включён VPN:
-        // тест Flowseal мимо VPN проверять не умеет
-        let flowseal = self.flowseal_test(&check);
+        let flowseal = !s.inside && self.can_flowseal(Some(&check));
         self.log(flow_test::started_text(list.len(), mode, flowseal));
         self.begin_pick(list, mode, flowseal, check.past, false);
     }
 
-    /// Подбор пойдёт в окне теста Flowseal.
-    pub fn flowseal_test(&self, check: &PickCheck) -> bool {
-        check.curl && !check.past && flow_test::flowseal_script(&self.z).is_file()
+    /// Подбор можно провести в окне теста Flowseal. Нельзя, если теста нет (старый zapret), нет curl или включён VPN:
+    /// мимо VPN тест Flowseal проверять не умеет. None — VPN и curl ещё ищутся.
+    pub fn can_flowseal(&self, check: Option<&PickCheck>) -> bool {
+        check.is_none_or(|c| c.curl && !c.past) && flow_test::flowseal_script(&self.z).is_file()
     }
 
     pub(super) fn begin_pick(&mut self, list: Vec<String>, mode: Mode, flowseal: bool, past: bool, scheduled: bool) {
@@ -551,7 +589,7 @@ impl Control {
             t(": проверено ", ": tested "),
             r.ranked.len(),
             match &best {
-                Some(b) => format!("{}{}{}{}/{})", t(", лучшая — ", ", best — "), b.name, t(" (успешно ", " (passed "), b.ok, b.total),
+                Some(b) => format!("{}{} ({})", t(", лучшая — ", ", best — "), b.name, b.score()),
                 None => t(", рабочих нет", ", none worked").into(),
             },
             r.report.as_ref().map(|p| format!("{}{}", t(" · отчёт: ", " · report: "), p.display())).unwrap_or_default(),
@@ -701,6 +739,7 @@ impl Control {
                     let day = run.time().map_or(String::new(), |d| format!("  ·  {}", &d.ru()[..5]));
                     let what = match (r.failed, r.is_new()) {
                         (true, _) => t("не запустилась", "failed").into(),
+                        _ if !r.works() => t("не помогла", "didn't help").into(),
                         (_, true) => format!("{}/{}", r.ok, r.total),
                         _ => format!("{}/{}", r.yt_ok + r.dc_ok, pick::OLD_EACH * 2),
                     };

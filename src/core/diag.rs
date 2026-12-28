@@ -199,7 +199,10 @@ pub fn service_checks(all: &[ServiceInfo]) -> Vec<Item> {
     list.push(if vpn.is_empty() {
         ok(t("VPN не мешает", "No VPN conflict"))
     } else {
-        warn(t("Найдены службы VPN", "VPN services found"), vpn.join(", ") + t(" — отключите VPN", " — disable VPNs"))
+        warn(t("Найдены службы VPN", "VPN services found"), vpn.join(", ") + t(
+            ". Обычно это не мешает: программа проверяет сайты мимо VPN. Если обход не работает, выключите VPN и проверьте ещё раз",
+            ". Usually this is fine: the app checks sites past the VPN. If the bypass doesn't work, turn the VPN off and check again",
+        ))
     });
     let other: Vec<String> =
         OTHER_BYPASS.iter().filter(|n| all.iter().any(|s| s.name.eq_ignore_ascii_case(n))).map(|n| n.to_string()).collect();

@@ -219,6 +219,59 @@ fn nothing_works() {
     assert!(f.c.steps().is_none());
 }
 
+/// Как у людей в жалобах: YouTube и Discord закрыты, а Google и Cloudflare открываются с любой стратегией.
+fn split(name: &str, yt: i32, dc: i32) -> PickResult {
+    PickResult { yt_ok: yt, dc_ok: dc, yt_max: 12, dc_max: 12, ..res(name, yt + dc + 12) }
+}
+
+#[test]
+fn google_alone_is_not_success() {
+    let mut f = Fake::new("google", "Strategy=general", true);
+    f.begin();
+    let e = f.end(&ALL.map(|n| split(n, 0, 0)), true);
+    assert!(f.c.results().is_none() && e.contains(&start("general")));
+    assert!(f.c.steps().is_some() && f.journal().contains("рабочих нет"), "{}", f.journal());
+    f.c.close_steps();
+    f.seen.pids = vec![7];
+    f.c.finished(f.now, Ok(Some(7)), &f.seen);
+
+    // открылся только YouTube: лучшая есть, но про Discord сказано прямо; пустышка — в конце
+    f.now = f.now.add_secs(600);
+    f.begin();
+    f.end(&[split("general", 0, 0), split("general (ALT)", 5, 0), split("general (ALT2)", 11, 0)], true);
+    let r = f.c.results().unwrap();
+    assert_eq!(r.chosen.as_deref(), Some("general (ALT2)"));
+    assert_eq!(r.columns()[..3], ["YouTube", "Discord", "Всего"]);
+    let rows = r.rows();
+    let texts = |i: usize| rows[i].cells.iter().map(|c| c.text.as_str()).take(3).collect::<Vec<_>>();
+    assert_eq!((texts(0), texts(2)), (vec!["11/12", "0/12", "23/36"], vec!["0/12", "0/12", "12/36"]));
+    assert!(rows[1].works && !rows[2].works);
+    assert!(r.lead().starts_with("Discord не открылся ни с одной стратегией.") && !r.lead().contains("YouTube не открылся"), "{}", r.lead());
+    assert!(r.share().contains("23/36 успешно, YouTube 11/12, Discord 0/12, пинг 16/16"), "{}", r.share());
+    assert!(f.journal().contains("лучшая — general (ALT2) (YouTube 11/12, Discord 0/12)"));
+    f.c.dismiss_results();
+
+    // история помнит оба счёта, а страница «Стратегии» не показывает пустышку как «12/36»
+    let h = load_history(&f.history());
+    assert_eq!(h[1].results.iter().find(|r| r.name == "general (ALT)"), Some(&PickResult { err: 19, ..split("general (ALT)", 5, 0) }));
+    let lines = f.c.strategy_lines(f.now);
+    let last = |n: &str| lines.iter().find(|l| l.name == n).unwrap().last.clone();
+    assert!(last("general").starts_with("не помогла") && last("general (ALT2)").starts_with("23/36"));
+}
+
+/// Историю новой версии читает и прежняя: ей хватает первых 17 столбцов.
+#[test]
+fn history_stays_readable() {
+    let f = Fake::new("columns", "", false);
+    save_history(&f.history(), Run { when: when_text(f.now), results: vec![split("general", 11, 12)] }).unwrap();
+    let line = fs::read_to_string(f.history()).unwrap();
+    let p: Vec<&str> = line.trim_end().split('\t').collect();
+    assert_eq!((p.len(), p[9], p[10], p[16], p[17], p[18]), (19, "std", "35", "36", "12", "12"));
+    fs::write(f.history(), p[..17].join("\t") + "\r\n").unwrap();
+    let old = &load_history(&f.history())[0].results[0];
+    assert!(!old.split() && old.works() && old.ok == 35);
+}
+
 #[test]
 fn setup_window() {
     let mut f = Fake::new("setup", "Strategy=general/Favorites=general (ALT10)", false);
@@ -261,6 +314,36 @@ fn setup_window() {
     f.c.effects();
     f.c.start_pick();
     assert!(matches!(&f.c.effects()[0], Effect::Pick { mode: Mode::Standard, .. }));
+}
+
+/// Проверять можно в самой программе или в окне теста Flowseal; выбор запоминается.
+#[test]
+fn test_inside_the_app() {
+    let mut f = Fake::new("inside", "Strategy=general", false);
+    let check = |curl: bool, past: bool| PickCheck { curl, past, ..Default::default() };
+    assert!(!f.c.can_flowseal(Some(&check(true, false))), "теста Flowseal нет — выбирать не из чего");
+    fs::write(f.dir.join(r"utils\test zapret.ps1"), "x").unwrap();
+    assert!(f.c.can_flowseal(None) && f.c.can_flowseal(Some(&check(true, false))));
+    assert!(!f.c.can_flowseal(Some(&check(false, false))) && !f.c.can_flowseal(Some(&check(true, true))));
+
+    let mut go = |inside: Option<bool>, check: PickCheck| {
+        f.c.open_setup(f.now);
+        if let Some(on) = inside {
+            f.c.setup_inside(on);
+        }
+        f.c.setup_checked(check);
+        f.c.effects();
+        f.c.start_pick();
+        let Some(Effect::Pick { flowseal, .. }) = f.c.effects().pop() else { panic!() };
+        f.end(&[res("general", 0)], true);
+        f.c.close_steps();
+        flowseal
+    };
+    assert!(go(None, check(true, false)), "сначала — как раньше, в окне Flowseal");
+    assert!(!go(Some(true), check(true, false)));
+    assert!(!go(None, check(true, false)), "запомнилось");
+    assert!(go(Some(false), check(true, false)));
+    assert!(!go(None, check(true, true)), "мимо VPN — только сама программа");
 }
 
 /// Простой вид: «Проверить все» или «Быстро»; режимы и список — под «Подробнее», и это запоминается.
@@ -323,7 +406,10 @@ fn flowseal_best_goes_first() {
     fs::write(&report, "Best strategy: general (ALT2).bat\r\n").unwrap();
     let out = Outcome { results: vec![res("general", 36), res("general (ALT2)", 36)], report: Some(report.clone()), ..Default::default() };
     let p = conclude(&Zapret::new(&f.dir), out, "general");
-    assert_eq!((p.ranked[0].name.as_str(), p.report), ("general (ALT2)", Some(report)));
+    assert_eq!((p.ranked[0].name.as_str(), p.report), ("general (ALT2)", Some(report.clone())));
+    // а если с его «лучшей» не открылся ни YouTube, ни Discord — она не первая
+    let out = Outcome { results: vec![split("general (ALT2)", 0, 0), split("general", 1, 0)], report: Some(report), ..Default::default() };
+    assert_eq!(conclude(&Zapret::new(&f.dir), out, "general (ALT2)").ranked[0].name, "general");
 }
 
 #[test]

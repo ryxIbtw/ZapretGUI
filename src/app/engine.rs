@@ -152,7 +152,7 @@ impl App {
                 Effect::Probe(url) => self.work(move || bypass::probe_site(&url), |a, (ms, stop, tun, past)| a.c.probed(ms, stop, tun.as_deref(), past)),
                 Effect::ProbeOff { url, strategy, service } => {
                     self.op = Some(self.send(move || {
-                        let (p, r) = bypass::probe_off(&z, &url, &strategy, service);
+                        let (p, r) = bypass::probe_off(&z, url.as_deref(), &strategy, service);
                         Answer::ProbedOff(p, r, bypass::seen(&programs))
                     }));
                 }
@@ -176,6 +176,7 @@ impl App {
                         Answer::Job(r, bypass::seen(&programs))
                     }));
                 }
+                Effect::FindPast(v) => self.work(move || bypass::find_past(&v), |a, r| a.c.past_found(r)),
                 Effect::Rollback => self.work(bypass::rollback, |a, r| a.c.rolled_back(r)),
                 Effect::AskExport => {
                     let (owner, name) = (tray::window_handle(), backup::default_name(Dt::now()));

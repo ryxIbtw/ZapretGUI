@@ -1,5 +1,6 @@
 //! Открываются ли YouTube и Discord и с какой скоростью идёт YouTube.
 use super::direct::Way;
+use super::lang::t;
 use super::net::{BROWSER, Client, download_by, probe, within};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -191,6 +192,20 @@ pub fn speed_kbps(url: &str, limit: Duration, way: &Way) -> Option<f64> {
     let start = Instant::now();
     let n = within(limit * 2, move || fetch(&Client::by(&way, BROWSER, limit).ok()?, &url))?;
     (n >= 1024).then(|| n as f64 / 1024.0 / start.elapsed().as_secs_f64().max(0.001))
+}
+
+/// Хватит ли такой скорости для видео. Нужно, Мбит/с: 720p — около 3, 1080p — около 6, 4K — около 25, и запас.
+pub fn speed_words(kbps: f64) -> &'static str {
+    let mbit = kbps * 8.0 / 1024.0;
+    if mbit >= 30.0 {
+        t("Хватит даже для 4K", "Enough even for 4K")
+    } else if mbit >= 8.0 {
+        t("Хватит для 1080p, для 4K может быть мало", "Enough for 1080p, may be short for 4K")
+    } else if mbit >= 4.0 {
+        t("Хватит для 720p, а 1080p может останавливаться", "Enough for 720p, 1080p may keep stopping")
+    } else {
+        t("Мало: видео будет останавливаться. Попробуйте другую стратегию или режим YouTube WS", "Too slow: videos will keep stopping. Try another strategy or YouTube WS mode")
+    }
 }
 
 /// Скорость с серверов YouTube по нескольким картинкам, КБ/с; None — не ответили.
