@@ -387,7 +387,30 @@ fn broken_sites_warn_once_and_recover() {
         f.answer(Sites { ms: vec![None; 6], ..Default::default() });
     }
     assert_eq!(f.c.headline().title, "Нет интернета");
-    assert_eq!(f.notices().len(), 2);
+    assert_eq!(f.journal().matches("Нет интернета").count(), 1);
+    // программа в трее: об обрыве одно уведомление, пока интернет не вернётся
+    let lost = |f: &Fake| f.notices().iter().filter(|n| *n == "Обход включён, а интернета нет").count();
+    let fall = |f: &mut Fake, n: usize| {
+        for _ in 0..n {
+            f.pass(61);
+            f.answer(Sites { ms: vec![None; 6], ..Default::default() });
+        }
+    };
+    assert_eq!((f.notices().len(), lost(&f)), (3, 1));
+    fall(&mut f, 4);
+    assert_eq!(lost(&f), 1);
+    f.pass(61);
+    f.sites(GOOD);
+    fall(&mut f, 2);
+    assert_eq!(lost(&f), 1, "две неудачи подряд — ещё не повод");
+    fall(&mut f, 1);
+    assert_eq!(lost(&f), 2);
+    // окно открыто: там и так есть строка
+    f.pass(61);
+    f.sites(GOOD);
+    f.c.window_opened();
+    fall(&mut f, 5);
+    assert_eq!(lost(&f), 2);
 }
 
 const NO_VIDEO: [Option<u32>; 6] = [Some(100), Some(100), None, Some(100), Some(100), Some(100)];
@@ -495,6 +518,50 @@ fn vpn_results_are_not_about_bypass() {
     f.sites(GOOD);
     assert!(f.c.top_banner().is_none());
     assert_eq!(f.journal().matches("Проверки снова идут напрямую").count(), 1);
+}
+
+/// VPN без подмены адресов не пустил проверку мимо себя: «работает» она показала про него, а не про обход.
+#[test]
+fn checks_through_plain_vpn() {
+    let vpn = |ms: [Option<u32>; 6]| Sites { ms: ms.to_vec(), net: true, tun: Some("WireGuard Tunnel".into()), ..Default::default() };
+    let mut f = Fake::new("tun", "", Seen::default());
+    f.run(GOOD);
+    for _ in 0..2 {
+        f.pass(61);
+        f.answer(vpn(GOOD));
+    }
+    assert_eq!(f.c.headline().title, "Обход включён");
+    assert!(f.c.tray_tip().contains("проверки идут через VPN"));
+    let day = f.now.date();
+    assert_eq!(f.c.stats.load(day).iter().map(|r| r.vpn).collect::<Vec<_>>(), [false, true, true]);
+    assert_eq!(f.journal().matches("Проверки идут через VPN (мимо него проверить не вышло)").count(), 1);
+    assert!(!f.journal().contains("WireGuard"), "названий VPN в журнале нет");
+    f.pass(61);
+    f.sites(GOOD);
+    assert_eq!(f.c.headline().title, "Обход работает");
+    // выключатель в настройках
+    f.c.press_setting(Setting::PastVpn);
+    f.pass(61);
+    f.answer(vpn(GOOD));
+    assert!(f.journal().contains("проверка мимо VPN выключена в настройках"));
+    // ZapretGUI у этого VPN в исключениях: проверка шла напрямую
+    let mut f = Fake::new("tun2", "TunAccepted=WireGuard Tunnel", Seen::default());
+    f.run(GOOD);
+    f.pass(61);
+    f.answer(vpn(GOOD));
+    assert_eq!(f.c.headline().title, "Обход работает");
+}
+
+/// Сторож выключен: обычный процесс никто не поднимет, а службу — может Windows.
+#[test]
+fn crash_without_watchdog() {
+    for (name, service, text) in [("crash1", false, "перезапуска нет"), ("crash2", true, "службу может поднять сама Windows")] {
+        let mut f = Fake::new(name, "Watchdog=0", Seen { pids: vec![7], service, service_strategy: service.then(|| "general".into()), ..Default::default() });
+        f.c.launched("4");
+        f.seen.pids.clear();
+        let e = f.pass(2);
+        assert!(e.iter().any(|e| matches!(e, Effect::Notify(..))) && f.journal().contains(text), "{}", f.journal());
+    }
 }
 
 #[test]
@@ -625,9 +692,34 @@ fn no_internet_check() {
     f.pass(61);
     f.answer(none());
     assert_eq!(shown(&f), Some(first));
+    assert!(f.c.headline().sub.contains("мешает обход"), "{}", f.c.headline().sub);
+    f.c.close_banner();
+    f.pass(61);
+    f.answer(none());
+    assert_eq!(shown(&f), None, "закрытая строка не возвращается");
+    f.pass(61);
+    f.sites(GOOD);
+    for _ in 0..2 {
+        f.pass(61);
+        f.answer(none());
+    }
+    assert!(shown(&f).is_some(), "новый обрыв — можно предложить снова");
+    // закрыли само предложение: до конца обрыва его больше нет
+    f.c.close_banner();
+    f.pass(61);
+    f.answer(none());
+    assert_eq!(shown(&f), None);
+    assert!(f.c.headline().sub.contains("проверьте подключение"));
     f.pass(61);
     f.sites(GOOD);
     assert_eq!(shown(&f), None, "интернет вернулся");
+
+    // обход не включился обратно: винить его рано
+    let mut f = begin("net6", "1.2.3.0/24");
+    f.seen.pids.clear();
+    f.c.probed_off(f.now, &off(Some(40), None), Err("нет".into()), &f.seen);
+    assert!(f.journal().contains("неясно, он ли мешал") && !f.journal().contains("интернету мешает обход"), "{}", f.journal());
+    assert_eq!(shown(&f), None);
 
     // пустой список — это «Все IP»: чаще всего виноват он
     let mut f = begin("net5", "");
@@ -638,6 +730,9 @@ fn no_internet_check() {
     let mut f = begin("net2", "");
     end(&mut f, off(None, None));
     assert!(shown(&f).unwrap().0.contains("дело не в нём") && shown(&f).unwrap().1.is_none());
+    f.pass(6);
+    f.answer(none());
+    assert!(f.c.headline().sub.starts_with("обход ни при чём"), "{}", f.c.headline().sub);
     f.c.toggle();
     f.down();
     assert_eq!(shown(&f), None);
@@ -656,6 +751,40 @@ fn no_internet_check() {
         f.pass(61);
     }
     assert!(f.c.running() && shown(&f).is_none());
+}
+
+/// Открываются только российские сайты: стратегия не виновата, а обход проверяется по зарубежному сайту.
+#[test]
+fn only_russian_sites() {
+    let home = |past| Sites { ms: vec![None; 6], home: true, past, ..Default::default() };
+    let mut f = Fake::new("home", "AutoFix=1", Seen::default());
+    fs::write(f.dir.join(r"lists\ipset-all.txt"), "1.2.3.0/24").unwrap();
+    f.run(GOOD);
+    for _ in 0..8 {
+        f.pass(61);
+        f.answer(home(false));
+    }
+    let h = f.c.headline();
+    assert!(h.title == "Только российские сайты" && h.sub.contains("белые списки"), "{h:?}");
+    assert_eq!((f.c.selected.as_str(), f.notices()), ("general", vec!["Открываются только российские сайты".to_string()]));
+    assert!(f.c.tray_tip().contains("только российские сайты") && f.journal().contains("Открываются только российские сайты"));
+    f.c.banner_action(f.now);
+    let e = f.drain();
+    assert!(matches!(&e[0], Effect::ProbeOff { url: Some(u), .. } if u.contains("msftconnecttest")), "{e:?}");
+    f.c.probed_off(f.now, &OffProbe::default(), Ok(Some(7)), &f.seen);
+    f.drain();
+    assert!(f.c.top_banner().unwrap().0.text.contains("обход тут не поможет"));
+    f.pass(6);
+    f.answer(home(false));
+    assert!(f.c.headline().sub.contains("обход тут не поможет"));
+    // мимо VPN открываются только российские, а через него у человека всё может работать: уведомления нет
+    let mut f = Fake::new("home2", "", Seen::default());
+    f.run(GOOD);
+    for _ in 0..4 {
+        f.pass(61);
+        f.answer(home(true));
+    }
+    assert!(f.notices().is_empty() && f.c.headline().sub.ends_with("проверено мимо VPN"));
 }
 
 #[test]

@@ -64,8 +64,8 @@ impl Setting {
                 "Fake files are decoy packets zapret sends before the real ones. Change them only if Discord or games don't connect.",
             ),
             Setting::AutoFix => t(
-                "Если YouTube или Discord не открываются 5 минут подряд, программа сама пробует другие стратегии (сначала избранные), пока не заработает.",
-                "If YouTube or Discord don't open for 5 minutes, the app tries other strategies (favorites first) until one works.",
+                "Если YouTube или Discord не открываются 5 минут подряд, программа сама пробует другие стратегии, пока не заработает: сначала лучшие по подборам и статистике, потом избранные, потом остальные.",
+                "If YouTube or Discord don't open for 5 minutes, the app tries other strategies until one works: first the best by tests and statistics, then favorites, then the rest.",
             ),
             Setting::PastVpn => t(
                 "Когда включён VPN, сайты открываются через него, и не видно, работает ли обход. Поэтому программа проверяет их напрямую, через сетевую карту. Провайдер видит эти проверки, как и без VPN. Сам VPN не меняется.",
@@ -265,7 +265,7 @@ impl Control {
                     (Tile::Autostart, t("Обход с Windows", "Bypass with Windows"), t("включится сам, как служба", "turns on by itself, as a service")),
                     (Tile::Watchdog, t("Сторож", "Watchdog"), t("перезапуск, если обход упал", "restart if the bypass crashes")),
                     (Tile::Ws, "YouTube WS", t("чинит загрузку видео", "fixes video loading")),
-                    (Tile::Game, t("Игровой фильтр", "Game filter"), t("для голосовых чатов и онлайн-игр", "for voice chats and online games")),
+                    (Tile::Game, t("Игровой фильтр", "Game filter"), t("для заблокированных игр", "for blocked games")),
                     (Tile::Ipset, "IPSet", t("обход по IP-адресам", "bypass by IP address")),
                 ] {
                     if here(t) { add(Setting::Tile(t), name, hint, tile(t)) }
@@ -680,7 +680,7 @@ impl Control {
     pub(super) fn scheduled_done(&mut self, ranked: &[PickResult], trust: bool, was_active: bool, prev: String) {
         let best = ranked.iter().find(|r| r.works());
         let cur = ranked.iter().find(|r| r.name == prev && r.works());
-        let better = best.filter(|b| trust && was_active && b.name != prev && cur.is_none_or(|c| (b.ok, b.ping_ok) > (c.ok, c.ping_ok)));
+        let better = best.filter(|b| trust && was_active && b.name != prev && cur.is_none_or(|c| (b.opened(), b.ok, b.ping_ok) > (c.opened(), c.ok, c.ping_ok)));
         if let Some(b) = better {
             let name = b.name.clone();
             self.log(format!("{}{name}{}{prev})", t("Подбор по расписанию: включаю ", "Scheduled test: switching to "), t(" (лучше, чем ", " (better than ")));

@@ -194,17 +194,19 @@ pub fn speed_kbps(url: &str, limit: Duration, way: &Way) -> Option<f64> {
     (n >= 1024).then(|| n as f64 / 1024.0 / start.elapsed().as_secs_f64().max(0.001))
 }
 
-/// Хватит ли такой скорости для видео. Нужно, Мбит/с: 720p — около 3, 1080p — около 6, 4K — около 25, и запас.
+/// Что значит такая скорость картинок. Нужно, Мбит/с: 720p — около 3, 1080p — около 6, и запас. Больше обещать нельзя:
+/// само видео провайдер может замедлять отдельно, а измерить его без ссылок из плеера YouTube не выйдет.
 pub fn speed_words(kbps: f64) -> &'static str {
     let mbit = kbps * 8.0 / 1024.0;
-    if mbit >= 30.0 {
-        t("Хватит даже для 4K", "Enough even for 4K")
-    } else if mbit >= 8.0 {
-        t("Хватит для 1080p, для 4K может быть мало", "Enough for 1080p, may be short for 4K")
+    if mbit >= 8.0 {
+        t(
+            "Это быстро. Если видео всё равно останавливается, провайдер может замедлять само видео: попробуйте другую стратегию, режим YouTube WS или качество ниже",
+            "That's fast. If videos still stop, your provider may be slowing the video itself: try another strategy, another YouTube WS mode or a lower quality",
+        )
     } else if mbit >= 4.0 {
-        t("Хватит для 720p, а 1080p может останавливаться", "Enough for 720p, 1080p may keep stopping")
+        t("Для 720p этого хватит, а 1080p может останавливаться", "That's enough for 720p, but 1080p may keep stopping")
     } else {
-        t("Мало: видео будет останавливаться. Попробуйте другую стратегию или режим YouTube WS", "Too slow: videos will keep stopping. Try another strategy or YouTube WS mode")
+        t("Этого мало: видео будет останавливаться. Попробуйте другую стратегию или режим YouTube WS", "That's too slow: videos will keep stopping. Try another strategy or YouTube WS mode")
     }
 }
 

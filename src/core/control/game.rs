@@ -1,10 +1,10 @@
-//! Помощник «Игра сломалась из-за обхода?»: по очереди выключает лишнее, а человек проверяет игру.
+//! Помощник «Обход мешает игре или программе?»: по очереди выключает лишнее, а человек смотрит, стало ли лучше.
 //! Прежние настройки записаны до первой перемены, поэтому вернутся, даже если программу закрыли посередине.
 use super::upkeep::About;
 use super::*;
 
 const SAVED: &str = "GameHelp";
-const TITLE: Text = Text("Игра сломалась", "The game is broken");
+const TITLE: Text = Text("Что мешает игре или программе", "What gets in the way");
 
 /// Что выключено на этом шаге.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -18,7 +18,7 @@ pub(super) enum Try {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Ask {
     Begin,
-    /// Заработала ли игра.
+    /// Стало ли лучше.
     Works(Try),
     /// Виновник найден: оставить его выключенным?
     Keep(Try),
@@ -33,7 +33,7 @@ pub(super) struct GameHelp {
 }
 
 impl Control {
-    /// Помощник ждёт, пока человек проверит игру.
+    /// Помощник ждёт, пока человек проверит, стало ли лучше.
     pub(super) fn helping(&self) -> bool {
         self.help.is_some()
     }
@@ -42,8 +42,8 @@ impl Control {
     pub(super) fn help_first(&mut self) -> bool {
         if self.helping() {
             let text = t(
-                "Идёт проверка «Игра сломалась». Сначала ответьте на вопрос в окне программы",
-                "The “game is broken” check is running. First answer the question in the app window",
+                "Программа ищет, чем мешает обход. Сначала ответьте на вопрос в её окне",
+                "The app is finding out how the bypass gets in the way. First answer the question in its window",
             );
             self.say(text, true);
         }
@@ -56,14 +56,14 @@ impl Control {
         }
         if !self.running {
             let text = t(
-                "Обход сейчас выключен, поэтому игре он не мешает.\n\nЕсли она ломается, когда обход включён, включите его и откройте помощника ещё раз.",
-                "The bypass is off now, so it can't get in the game's way.\n\nIf the game breaks when the bypass is on, turn it on and open this helper again.",
+                "Обход сейчас выключен, поэтому ничему не мешает.\n\nЕсли игра или программа ломается либо тормозит, когда обход включён, включите его и откройте помощника ещё раз.",
+                "The bypass is off now, so it can't get in the way of anything.\n\nIf a game or an app breaks or slows down when the bypass is on, turn it on and open this helper again.",
             );
             return self.ask_dialog(TITLE.get(), text.into(), &[t("Понятно", "Got it")], About::Info);
         }
         let text = t(
-            "Проверим, виноват ли обход. Программа по очереди выключит лишнее, а вы каждый раз перезапустите игру и ответите, заработала ли она.\n\nВ конце всё вернётся как было. Пока идёт проверка, YouTube и Discord могут не открываться.",
-            "Let's check whether the bypass is to blame. The app turns things off one by one; each time you restart the game and say whether it works.\n\nEverything is put back at the end. YouTube and Discord may not open during the check.",
+            "Помощник пригодится, если с обходом ломается игра, тормозит программа или загрузка, не открывается обычный сайт.\n\nZapretGUI по очереди выключит лишнее, а вы каждый раз проверите и ответите, стало ли лучше. В конце всё вернётся как было. Пока идёт проверка, YouTube и Discord могут не открываться.",
+            "This helper is for when the bypass breaks a game, slows down an app or a download, or an ordinary site doesn't open.\n\nZapretGUI turns things off one by one; each time you check and say whether it got better. Everything is put back at the end. YouTube and Discord may not open during the check.",
         );
         self.ask_dialog(TITLE.get(), text.into(), &[t("Отмена", "Cancel"), t("Начать", "Start")], About::Game(Ask::Begin));
     }
@@ -77,15 +77,15 @@ impl Control {
                 self.say(t("Всё вернулось как было", "Everything is back as it was"), false);
             }
             (Ask::Works(Try::Bypass), 1) => {
-                self.log(t("Помощник: игра не работает и без обхода", "Helper: the game fails without the bypass too"));
+                self.log(t("Помощник: без обхода не лучше", "Helper: no better without the bypass"));
                 self.end_help();
                 let text = t(
-                    "Игра не работает и без обхода, значит, дело не в нём. Всё вернулось как было.\n\nПроверьте, не идут ли на серверах игры работы, и перезагрузите компьютер.",
-                    "The game fails without the bypass too, so the bypass is not to blame. Everything is back as it was.\n\nCheck whether the game servers are under maintenance, and restart the computer.",
+                    "Без обхода не лучше, значит, дело не в нём. Всё вернулось как было.\n\nПерезагрузите компьютер. Если это игра, проверьте, не идут ли на её серверах работы.",
+                    "It is no better without the bypass, so the bypass is not to blame. Everything is back as it was.\n\nRestart the computer. If it's a game, check whether its servers are under maintenance.",
                 );
                 self.ask_dialog(TITLE.get(), text.into(), &[t("Понятно", "Got it")], About::Info);
             }
-            // без обхода работает или выключенное не помогло — пробовать дальше
+            // без обхода лучше или выключенное не помогло — пробовать дальше
             (Ask::Works(Try::Bypass), _) | (Ask::Works(_), 1) => self.next_try(),
             (Ask::Works(what), _) => {
                 let (name, why) = match what {
@@ -98,8 +98,8 @@ impl Control {
                         t("Без него обход работает только по названиям сайтов. Если какой-то сайт перестанет открываться, включите IPSet снова.", "Without it the bypass works only by site names. If some site stops opening, turn IPSet on again."),
                     ),
                 };
-                self.log(tf!("Помощник: игре мешает {name}", "Helper: {name} gets in the game's way"));
-                let text = tf!("Нашлось: игре мешает {name}.\n\n{why}", "Found it: {name} gets in the game's way.\n\n{why}");
+                self.log(tf!("Помощник: мешает {name}", "Helper: {name} gets in the way"));
+                let text = tf!("Нашлось: мешает {name}.\n\n{why}", "Found it: {name} gets in the way.\n\n{why}");
                 self.ask_dialog(TITLE.get(), text, &[t("Вернуть как было", "Put it back"), t("Оставить выключенным", "Keep it off")], About::Game(Ask::Keep(what)));
             }
             (Ask::Keep(what), _) => {
@@ -126,7 +126,7 @@ impl Control {
             left.push(Try::Ipset);
         }
         self.save(SAVED, &format!("{}|{}", game.name(), ipset.name()));
-        self.log(t("Помощник «Игра сломалась» начал проверку", "The “game is broken” helper started"));
+        self.log(t("Помощник начал искать, чем мешает обход", "The helper started finding out how the bypass gets in the way"));
         self.help = Some(GameHelp { total: left.len(), left });
         self.next_try();
     }
@@ -134,11 +134,11 @@ impl Control {
     fn next_try(&mut self) {
         let Some(h) = &mut self.help else { return };
         if h.left.is_empty() {
-            self.log(t("Помощник: игре мешает стратегия", "Helper: the strategy gets in the game's way"));
+            self.log(t("Помощник: мешает стратегия", "Helper: the strategy gets in the way"));
             self.end_help();
             let text = t(
-                "Без обхода игра работает, а с ним нет, даже когда лишнее выключено. Значит, ей мешает сама стратегия. Всё вернулось как было.\n\nПодберите другую стратегию или ставьте обход на паузу на время игры. Некоторые античиты не пускают в игру, пока обход включён: с ними помогает только пауза.",
-                "The game works without the bypass but not with it, even with the extras off. So the strategy itself gets in its way. Everything is back as it was.\n\nFind another strategy or pause the bypass while you play. Some anti-cheats don't let you in while a bypass is on: then only a pause helps.",
+                "Без обхода всё хорошо, а с ним нет, даже когда лишнее выключено. Значит, мешает сама стратегия. Всё вернулось как было.\n\nПодберите другую стратегию или ставьте обход на паузу на это время. Некоторые античиты не пускают в игру, пока обход включён: с ними помогает только пауза.",
+                "It's fine without the bypass but not with it, even with the extras off. So the strategy itself gets in the way. Everything is back as it was.\n\nFind another strategy or pause the bypass for that time. Some anti-cheats don't let you in while a bypass is on: then only a pause helps.",
             );
             return self.ask_dialog(TITLE.get(), text.into(), &[t("Закрыть", "Close"), t("Подобрать", "Find")], About::Game(Ask::Strategy));
         }
@@ -162,10 +162,10 @@ impl Control {
         self.log(tf!("Помощник, шаг {n} из {total}: {off}", "Helper, step {n} of {total}: {off}"));
         if what == Try::Bypass { self.stop() } else { self.start(OnFail::Show) }
         let text = tf!(
-            "Шаг {n} из {total}. {off}\n\nПерезапустите игру и проверьте. Окно программы можно закрыть: вопрос подождёт.\n\nИгра заработала?",
-            "Step {n} of {total}. {off}\n\nRestart the game and check. You can close the app window: the question will wait.\n\nDoes the game work now?"
+            "Шаг {n} из {total}. {off}\n\nПерезапустите игру или программу и проверьте. Окно ZapretGUI можно закрыть: вопрос подождёт.\n\nСтало лучше?",
+            "Step {n} of {total}. {off}\n\nRestart the game or the app and check. You can close the ZapretGUI window: the question will wait.\n\nIs it better now?"
         );
-        self.ask_dialog(TITLE.get(), text, &[t("Вернуть как было", "Put it back"), t("Не работает", "It doesn't"), t("Работает", "It works")], About::Game(Ask::Works(what)));
+        self.ask_dialog(TITLE.get(), text, &[t("Вернуть как было", "Put it back"), t("Не лучше", "No"), t("Лучше", "Yes")], About::Game(Ask::Works(what)));
     }
 
     /// Вернуть настройки и включить обход: до помощника он работал.
@@ -216,7 +216,7 @@ impl Control {
             return;
         }
         let changed = self.put_back();
-        self.log(t("Помощник «Игра сломалась» не был закончен: настройки вернулись как были", "The “game is broken” helper was not finished: the settings are back as they were"));
+        self.log(t("Помощник не закончил проверку: настройки вернулись как были", "The helper did not finish its check: the settings are back as they were"));
         if changed || !self.running {
             self.start(OnFail::Show);
         }

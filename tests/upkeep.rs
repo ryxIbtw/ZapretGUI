@@ -483,7 +483,7 @@ fn zapret_update_flow() {
     f.c.strategy_news(); // как при запуске: запомнить, что было
     apply(&f.c.z, &package(&f.t, "winws.exe", "1.9.1")).unwrap();
     f.seen.pids = vec![9];
-    let done = Updated { started: Some(("general".into(), Some(9))), moved: vec!["своя".into()], error: None };
+    let done = Updated { started: Some(("general".into(), Some(9))), moved: vec!["своя".into()], ..Default::default() };
     f.c.job_done(Dt::now(), JobDone { zapret: done, ..Default::default() }, &f.seen);
     assert!(!f.c.busy() && f.c.running());
     assert_eq!(f.c.prefs.get_or("RunPid", ""), "9");
@@ -540,6 +540,37 @@ fn failed_zapret_update() {
     assert!(f.c.effects().iter().any(|e| matches!(e, Effect::Failed(_, s) if s == "диск полон")));
     f.c.tick(Dt::now(), &Seen::default(), || false);
     assert!(f.c.effects().iter().any(|e| matches!(e, Effect::Start(..))));
+}
+
+/// Файлы обновились, а обход не включился: это не «обновление не удалось», и к прошлой версии можно вернуться.
+#[test]
+fn updated_but_not_started() {
+    let (t, z) = old_zapret("nostart");
+    let r = run(&z, package(&t, "winws.exe", "1.9.1"), Some(("general (OLD)".into(), false)), || (), |_, _| Err("драйвер занят".into()));
+    assert_eq!((r.error, r.started, r.not_started), (None, None, Some("драйвер занят".into())));
+
+    let mut f = control("nostart2", "ZapretAutoUpdate=1", true);
+    let update = |f: &mut Fake, v: &str| {
+        f.yes();
+        f.c.effects();
+        apply(&f.c.z, &package(&f.t, "winws.exe", v)).unwrap();
+        let r = JobDone { zapret: Updated { not_started: Some("драйвер занят".into()), ..Default::default() }, ..Default::default() };
+        f.c.job_done(Dt::now(), r, &Seen::default());
+        let text = f.c.effects().into_iter().find_map(|e| if let Effect::NotStarted(_, s) = e { Some(s) } else { None }).unwrap();
+        while f.c.dialog().is_some() {
+            f.c.answer(Dt::now(), 0);
+        }
+        text
+    };
+    f.c.release_found(Target::Zapret, false, Ok(rel("1.9.1", true)));
+    let text = update(&mut f, "1.9.1");
+    assert!(text.contains("v1.9.1") && text.contains("драйвер занят") && text.contains("верните прошлый zapret"), "{text}");
+    assert_eq!((f.c.prefs.get_or("ZapretPrev", ""), f.c.new_zapret()), ("1.9.0".into(), None));
+    // и после возврата плохая версия сама не поставится снова
+    f.c.past_found(Ok(rel("1.9.0", true)));
+    let text = update(&mut f, "1.9.0");
+    assert!(text.contains("v1.9.0") && !text.contains("прошлый zapret"), "{text}");
+    assert_eq!((f.c.prefs.get_or("ZapretAutoUpdate", ""), f.c.prefs.get_or("ZapretSkip", "")), ("0".into(), "1.9.1".into()));
 }
 
 #[test]
@@ -818,7 +849,7 @@ fn report_facts() {
     assert_eq!(hide_private(log, &["Мой VPN".into()], &own), "работает VPN (VPN) — мимо\nСвой сервис не открывается: свой сайт\nсвой сайт/x");
 }
 
-/// Помощник «Игра сломалась»: шаги, виновник, возврат настроек — в том числе если программу закрыли посередине.
+/// Помощник «Обход мешает игре или программе?»: шаги, виновник, возврат настроек — в том числе если программу закрыли посередине.
 #[test]
 fn game_helper() {
     use zcore::zapret::{GameMode, Ipset};
@@ -857,7 +888,7 @@ fn game_helper() {
     assert_eq!(state(&f), (GameMode::Disabled, Ipset::Loaded, "udp|loaded".into()));
     assert!(f.c.dialog().unwrap().text.contains("без игрового фильтра"));
     assert_eq!(step(&mut f, 2, true), []);
-    assert!(f.c.dialog().unwrap().text.contains("игре мешает игровой фильтр"));
+    assert!(f.c.dialog().unwrap().text.contains("мешает игровой фильтр"));
     assert_eq!(step(&mut f, 1, true), []);
     assert_eq!(state(&f), (GameMode::Disabled, Ipset::Loaded, String::new()));
     assert!(f.c.dialog().is_none());
@@ -868,7 +899,7 @@ fn game_helper() {
     assert_eq!(step(&mut f, 1, true), start);
     assert_eq!((state(&f).0, state(&f).1), (GameMode::Udp, Ipset::None), "фильтр не виноват и уже вернулся");
     step(&mut f, 2, true);
-    assert!(f.c.dialog().unwrap().text.contains("игре мешает IPSet"));
+    assert!(f.c.dialog().unwrap().text.contains("мешает IPSet"));
     assert_eq!(step(&mut f, 0, true), start);
     assert_eq!(state(&f), was);
     assert_eq!(f.t.text("lists/ipset-all.txt"), "1.2.3.0/24\r\n");

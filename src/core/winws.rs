@@ -281,6 +281,10 @@ impl Svc {
 
 pub fn remove_service(name: &str) {
     let Some(s) = Svc::open(name) else { return };
+    if name == SERVICE {
+        // выключают нарочно: даже если winws закроется не сам, Windows не должна его поднимать
+        restart_after_crash(&s, false);
+    }
     if s.state() != SERVICE_STOPPED {
         let mut st: SERVICE_STATUS = unsafe { std::mem::zeroed() };
         unsafe { ControlService(s.0, SERVICE_CONTROL_STOP, &mut st) };
@@ -371,23 +375,28 @@ fn install_service(strategy: &str, exe: &Path, launch: &Launch) -> Result<(), St
 
     service_up(|| run_service(&s), || trial(exe, &launch.args))?;
     // только после удачного запуска: иначе Windows поднимала бы её, пока программа выясняет, что не так
-    restart_after_crash(&s);
+    restart_after_crash(&s, true);
     Ok(())
 }
 
 /// Упавшую службу Windows поднимет сама, даже если программа закрыта: через 5 секунд, потом через 30 и 60.
 /// Четвёртое падение за сутки — уже не случайность, и она остаётся выключенной. Обычной остановки это не касается.
-fn restart_after_crash(s: &Svc) {
+/// on = false — больше не поднимать.
+fn restart_after_crash(s: &Svc, on: bool) {
     let after = |sec: u32| SC_ACTION { Type: SC_ACTION_RESTART, Delay: sec * 1000 };
     let mut steps = [after(5), after(30), after(60), SC_ACTION { Type: SC_ACTION_NONE, Delay: 0 }];
     let info = SERVICE_FAILURE_ACTIONSW {
         dwResetPeriod: 86400,
         lpRebootMsg: null_mut(),
         lpCommand: null_mut(),
-        cActions: steps.len() as u32,
+        cActions: if on { steps.len() as u32 } else { 0 }, // ноль при живом указателе стирает прежние действия
         lpsaActions: steps.as_mut_ptr(),
     };
     unsafe { ChangeServiceConfig2W(s.0, SERVICE_CONFIG_FAILURE_ACTIONS, (&raw const info).cast()) };
+    // после ошибки winws сам докладывает об остановке, и без этого флага Windows не сочла бы её падением.
+    // При обычной остановке он отвечает кодом 0 — тогда флаг ничего не меняет
+    let flag = SERVICE_FAILURE_ACTIONS_FLAG { fFailureActionsOnNonCrashFailures: i32::from(on) };
+    unsafe { ChangeServiceConfig2W(s.0, SERVICE_CONFIG_FAILURE_ACTIONS_FLAG, (&raw const flag).cast()) };
 }
 
 /// Запускает службу и ждёт, чем это кончится. Ответ — её состояние.

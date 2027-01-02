@@ -15,6 +15,10 @@ export global Home {
     in property <bool> checking;
     // доля сделанного; меньше нуля — подбор не идёт
     in property <float> progress: -1;
+    // какая стратегия проверяется
+    in property <string> testing;
+    // рабочая стратегия уже нашлась: подбор можно не ждать
+    in property <bool> can-take;
     in property <string> strategy;
     in property <string> version;
     in property <bool> new-version;
@@ -50,6 +54,7 @@ export global Home {
     callback banner-action();
     callback pick();
     callback stop-pick();
+    callback take-best();
     callback flip-theme();
     callback press-version();
     // только большая кнопка
@@ -216,7 +221,11 @@ export component SimplePage inherits Sheet {
             alignment: center;
             Rectangle { width: 260px; height: 3px; border-radius: 1.5px; background: Theme.knob; Rectangle { x: 0; width: parent.width * Home.progress; border-radius: 1.5px; background: Theme.accent; } }
         }
-        if Home.progress >= 0 : HorizontalLayout { alignment: center; Pill { text: L.t("Остановить", "Stop"); quiet: true; clicked => { Home.stop-pick(); } } }
+        if Home.progress >= 0 : HorizontalLayout {
+            alignment: center; spacing: 8px;
+            Pill { text: L.t("Остановить", "Stop"); quiet: true; clicked => { Home.stop-pick(); } }
+            if Home.can-take : Pill { text: L.t("Взять лучшую", "Take the best"); clicked => { Home.take-best(); } }
+        }
     }
 }
 
@@ -228,12 +237,16 @@ component HomeMain inherits VerticalLayout {
         height: 122px;
         Power { x: 22px; clicked => { Home.power(); } }
         VerticalLayout {
-            x: 122px; width: parent.width - 264px; alignment: center; spacing: 4px;
+            x: 122px; width: parent.width - 280px; alignment: center; spacing: 4px;
             Label { text: Home.title; font-size: 24px; font-weight: 600; color: Home.tone(Home.title-tone); animate color { duration: Theme.calm; } }
             Label { text: Home.subtitle; color: Theme.muted; wrap: word-wrap; }
         }
         if Home.progress < 0 : Pill { x: parent.width - self.width - 18px; text: L.t("Подобрать", "Find"); quiet: true; enabled: !Home.busy; clicked => { Home.pick(); } }
-        if Home.progress >= 0 : Pill { x: parent.width - self.width - 18px; text: L.t("Остановить", "Stop"); clicked => { Home.stop-pick(); } }
+        if Home.progress >= 0 : VerticalLayout {
+            x: parent.width - self.width - 18px; width: self.preferred-width; alignment: center; spacing: Home.can-take ? 8px : 0px;
+            take := Pill { visible: Home.can-take; enabled: Home.can-take; height: Home.can-take ? 36px : 0px; text: L.t("Взять лучшую", "Take the best"); clicked => { Home.take-best(); } }
+            Pill { least: Home.can-take ? take.width : 0px; text: L.t("Остановить", "Stop"); quiet: Home.can-take; clicked => { Home.stop-pick(); } }
+        }
         if Home.progress >= 0 : Rectangle {
             x: 18px; y: parent.height - 8px; width: parent.width - 36px; height: 3px; border-radius: 1.5px; background: Theme.knob;
             Rectangle { x: 0; width: parent.width * Home.progress; border-radius: 1.5px; background: Theme.accent; animate width { duration: Theme.still ? 0ms : 300ms; } }

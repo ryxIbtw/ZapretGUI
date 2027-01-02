@@ -6,7 +6,7 @@ use zcore::control::*;
 use zcore::dt::Dt;
 use zcore::flow_test::{Event, Mode, Outcome};
 use zcore::journal::{Kind, filter, kind};
-use zcore::pick::{PickResult, Run, load_history, save_history, when_text};
+use zcore::pick::{PickResult, Run, load_history, rank, save_history, when_text};
 use zcore::prefs::Prefs;
 use zcore::zapret::Zapret;
 
@@ -104,6 +104,63 @@ fn apply_and_cancel() {
     assert_eq!(f.c.effects()[0], start("general (ALT2)"));
     assert_eq!((f.c.prefs.get_or("Strategy", ""), f.c.prefs.get_or("PrevStrategy", "")), ("general (ALT2)".into(), "general".into()));
     assert_eq!(load_history(&f.history()).len(), 1);
+}
+
+/// YouTube и Discord из 12 проверок, остальные сайты открылись.
+fn two(name: &str, yt: i32, dc: i32) -> PickResult {
+    PickResult { yt_ok: yt, dc_ok: dc, yt_max: 12, dc_max: 12, ..res(name, yt + dc + 12) }
+}
+
+/// Сначала те, с которыми открываются оба сервиса, даже если всего проверок прошло меньше.
+#[test]
+fn both_services_matter_more() {
+    let order = |list: &[PickResult], cur| rank(list, cur).into_iter().map(|r| r.name).collect::<Vec<_>>();
+    assert_eq!(order(&[two("yt", 12, 0), two("both", 7, 6)], Some("yt")), ["both", "yt"]);
+    assert_eq!(order(&[two("bits", 1, 1), two("yt", 12, 0), two("weak", 5, 5)], None), ["yt", "weak", "bits"], "по одной проверке — это не открылось");
+    assert_eq!(order(&[two("a", 12, 12), two("b", 12, 12)], Some("b")), ["b", "a"]);
+    // лучшая по мнению Flowseal открывает только YouTube
+    let f = Fake::new("both", "", false);
+    let report = f.dir.join("report.txt");
+    fs::write(&report, "Best strategy: yt.bat\r\n").unwrap();
+    let out = Outcome { results: vec![two("yt", 12, 3), two("both", 7, 6)], report: Some(report), ..Default::default() };
+    assert_eq!(conclude(&f.c.z, out, "yt").ranked[0].name, "both");
+
+    // обоих не открывает ни одна: программа называет лучшую для каждого
+    let mut f = Fake::new("both2", "Strategy=general", false);
+    f.begin();
+    f.end(&[two("general", 12, 0), two("general (ALT)", 2, 9)], true);
+    let lead = f.c.results().unwrap().lead();
+    assert!(lead.contains("«general» открывает YouTube, а «general (ALT)» — Discord"), "{lead}");
+    // по расписанию программа переключает на ту, что открывает оба
+    let mut f = Fake::new("both3", "Strategy=general", true);
+    f.c.scheduled_checked(f.now, &PickCheck { curl: true, ..Default::default() });
+    assert!(f.c.is_picking());
+    let e = f.end(&[two("general", 12, 0), two("general (ALT)", 7, 6)], false);
+    assert!(e.contains(&start("general (ALT)")), "{e:?}");
+}
+
+/// Подбор можно не ждать: лучшая из проверенных видна и включается кнопкой.
+#[test]
+fn take_the_best_so_far() {
+    let mut f = Fake::new("take", "Strategy=general", true);
+    f.begin();
+    f.c.pick_event(Event::Testing(0, "general".into()));
+    f.c.pick_event(Event::Tested(two("general", 0, 0)));
+    assert!(!f.c.can_take());
+    f.c.take_best();
+    assert!(f.c.effects().is_empty(), "брать нечего");
+    f.c.pick_event(Event::Tested(two("general (ALT)", 12, 12)));
+    f.c.pick_event(Event::Tested(two("general (ALT2)", 12, 0)));
+    f.c.pick_event(Event::Testing(3, "general (ALT10)".into()));
+    assert_eq!(f.c.headline().sub, "general (ALT10)\nпока лучшая: general (ALT) — YouTube 12/12, Discord 12/12");
+    f.c.take_best();
+    f.c.take_best();
+    assert_eq!(f.c.effects(), [Effect::CancelPick]);
+    assert!(!f.c.can_take() && f.c.headline().title.contains("Включаю лучшую"));
+    let e = f.end(&[two("general", 0, 0), two("general (ALT)", 12, 12), two("general (ALT2)", 12, 0)], true);
+    assert!(e.contains(&start("general (ALT)")) && f.c.results().is_none(), "{e:?}");
+    assert_eq!((f.c.prefs.get_or("Strategy", ""), f.c.prefs.get_or("PrevStrategy", "")), ("general (ALT)".into(), "general".into()));
+    assert_eq!(load_history(&f.history()).len(), 1, "по нему потом работает «Быстро»");
 }
 
 #[test]

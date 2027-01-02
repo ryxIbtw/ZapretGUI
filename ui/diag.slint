@@ -76,7 +76,7 @@ export component DiagPage inherits Sheet {
             Label { text: L.t("Диагностика", "Diagnostics"); font-size: 23px; font-weight: 600; horizontal-stretch: 1; }
             Pill { text: L.t("Проверить снова", "Run again"); enabled: !Diag.running; clicked => { Diag.run(); } }
         }
-        Label { text: Diag.summary; color: Home.tone(Diag.summary-tone); height: 20px; }
+        Label { text: Diag.summary; color: Home.tone(Diag.summary-tone); min-height: 20px; wrap: word-wrap; }
         Flickable {
             vertical-stretch: 1;
             content-height: list.preferred-height;

@@ -68,6 +68,16 @@ impl PickResult {
         !self.failed && if self.is_new() && !self.split() { self.ok > 0 } else { self.yt_ok + self.dc_ok > 0 }
     }
 
+    /// YouTube и Discord открываются: прошла хотя бы половина проверок. Нет, если они не посчитаны отдельно.
+    pub fn both(&self) -> [bool; 2] {
+        [(self.yt_ok, self.yt_max), (self.dc_ok, self.dc_max)].map(|(ok, max)| self.split() && max > 0 && ok * 2 >= max)
+    }
+
+    /// Сколько из них открывается.
+    pub fn opened(&self) -> usize {
+        self.both().iter().filter(|on| **on).count()
+    }
+
     /// «YouTube 11/12, Discord 12/12», а если они не посчитаны отдельно — «успешно 35/36».
     pub fn score(&self) -> String {
         if !self.split() {
@@ -94,7 +104,8 @@ impl PickResult {
     }
 }
 
-/// Как у Flowseal: больше успешных проверок (но сначала те, с которыми открылся YouTube или Discord), при равенстве — больше ответов на пинг, потом заметно более быстрая.
+/// Как у Flowseal: больше успешных проверок, при равенстве — больше ответов на пинг, потом заметно более быстрая. Но сначала
+/// те, с которыми открываются и YouTube, и Discord, потом — только что-то одно: обход нужен ради обоих.
 /// Близкие по скорости остаются в порядке списка, неудачный замер — в конце равных.
 ///
 /// preferred — стратегия до подбора. Если у неё столько же успешных проверок, сколько у первой, первой идёт она:
@@ -105,7 +116,7 @@ pub fn rank(list: &[PickResult], preferred: Option<&str>) -> Vec<PickResult> {
         && res.first().is_some_and(PickResult::is_new)
         && let Some(i) = res.iter().position(|r| r.name == name)
         && !res[i].failed
-        && (res[i].ok, res[i].works()) == (res[0].ok, res[0].works())
+        && (res[i].ok, res[i].works(), res[i].opened()) == (res[0].ok, res[0].works(), res[0].opened())
     {
         let p = res.remove(i);
         res.insert(0, p);
@@ -122,7 +133,7 @@ fn rank_core(list: &[PickResult]) -> Vec<PickResult> {
         });
         return all.into_iter().map(|(_, r)| r.clone()).collect();
     }
-    let score = |r: &PickResult| (r.failed, !r.works(), Reverse(r.ok), Reverse(r.ping_ok));
+    let score = |r: &PickResult| (r.failed, !r.works(), Reverse(r.opened()), Reverse(r.ok), Reverse(r.ping_ok));
     all.sort_by(|(_, a), (_, b)| score(a).cmp(&score(b)).then(b.speed_kbps.total_cmp(&a.speed_kbps)));
     let mut res = Vec::with_capacity(all.len());
     for equal in all.chunk_by(|(_, a), (_, b)| score(a) == score(b)) {

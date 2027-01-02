@@ -45,15 +45,15 @@ pub fn check(own: &[String], node: impl FnOnce(&str) + Send + 'static) -> Sites 
     net_check::refresh_video_node(&way, node);
     if way.is_some() {
         let s = check_by(&way, own);
-        if s.net {
+        if s.net || s.home {
             return Sites { past: true, ..s };
         }
         // напрямую не открылось совсем ничего: VPN никого не пускает мимо себя или интернета нет
     }
-    let before = diag::fake_ip();
+    let before = (diag::fake_ip(), diag::through_vpn());
     let s = check_by(&None, own);
     // VPN могли включить посреди проверки
-    Sites { fake: before.or_else(diag::fake_ip), ..s }
+    Sites { fake: before.0.or_else(diag::fake_ip), tun: before.1.or_else(diag::through_vpn), ..s }
 }
 
 fn check_by(way: &Way, own: &[String]) -> Sites {
@@ -62,13 +62,19 @@ fn check_by(way: &Way, own: &[String]) -> Sites {
         (net_check::run_checked(Duration::from_secs(5), way), own.join().unwrap_or_default())
     });
     // не открылось ничего — может, пропал весь интернет, а не обход
-    let net = c.ms.iter().any(Option::is_some) || internet(way).is_some();
-    Sites { ms: c.ms, fails: c.fails, net, own, ..Default::default() }
+    let (net, home) = if c.ms.iter().any(Option::is_some) { (true, false) } else { internet(way) };
+    Sites { ms: c.ms, fails: c.fails, net, home, own, ..Default::default() }
 }
 
-/// Открывается ли хоть что-то, не связанное с блокировками.
-fn internet(way: &Way) -> Option<u32> {
-    ["http://www.msftconnecttest.com/connecttest.txt", "https://ya.ru"].iter().find_map(|u| probe(u, Duration::from_secs(4), way))
+/// Открывается ли хоть что-то, не связанное с блокировками: зарубежный сайт, а если нет — российский.
+fn internet(way: &Way) -> (bool, bool) {
+    const SITES: [&str; 4] = ["http://www.msftconnecttest.com/connecttest.txt", "https://www.google.com/generate_204", "https://github.com", "https://ya.ru"];
+    let ok = std::thread::scope(|s| {
+        let all = SITES.map(|u| s.spawn(move || probe(u, Duration::from_secs(4), way).is_some()));
+        all.map(|t| t.join().unwrap_or_default())
+    });
+    let net = ok[..3].contains(&true);
+    (net, !net && ok[3])
 }
 
 /// Дорога мимо VPN, если она на самом деле есть.
@@ -151,7 +157,7 @@ pub fn probe_off(z: &Zapret, url: Option<&str>, strategy: &str, service: bool) -
     let vpn = if way.is_some() { None } else { diag::tunnel_vpn() };
     let probe = || match url {
         Some(url) => net::probe_any(url, Duration::from_secs(6), &way).ok(),
-        None => internet(&way),
+        None => (internet(&way) != (false, false)).then_some(0),
     };
     let (r, started) = control::probe_off(stop, || start(z, strategy, service), probe, Duration::from_secs(3));
     (OffProbe { vpn, ..r }, started)

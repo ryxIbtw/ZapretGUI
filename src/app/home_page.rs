@@ -64,6 +64,7 @@ pub fn connect(h: &Home) {
     h.on_flip_theme(|| with(|c| c.flip_theme(sys::windows_light())));
     h.on_press_version(|| with(Control::press_version));
     h.on_stop_pick(|| with(Control::cancel_pick));
+    h.on_take_best(|| with(Control::take_best));
     h.on_choose_profile(|i| {
         with(|c| match c.profiles().get(i.max(0) as usize) {
             Some(p) => c.apply_profile(&p.name.clone()),
@@ -98,12 +99,14 @@ pub fn tone(t: Tone) -> i32 {
 pub fn sync_common(h: &Home, c: &Control) {
     let head = c.headline();
     h.set_title(head.title.into());
+    h.set_testing(head.sub.lines().next().unwrap_or_default().into());
     h.set_subtitle(head.sub.into());
     h.set_title_tone(tone(head.tone));
     h.set_on(c.running());
     h.set_busy(c.busy());
     h.set_checking(c.checking() || c.check_soon());
     h.set_progress(c.pick_progress().unwrap_or(-1.0));
+    h.set_can_take(c.can_take());
     h.set_strategy(c.selected.as_str().into());
     put(h.get_strategies(), |m| h.set_strategies(m), rows(c.menu_order().into_iter().map(|(name, fav)| Choice {
         on: name == c.selected,

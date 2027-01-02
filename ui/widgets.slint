@@ -57,9 +57,11 @@ export component Pill inherits Press {
     in property <string> text;
     // спокойная кнопка: не главное действие
     in property <bool> quiet;
+    // не уже этого: чтобы кнопки друг под другом были одной ширины
+    in property <length> least;
     height: 36px; border-radius: 8px;
     rest: root.glow.with-alpha(0); neon: quiet ? 0.4 : 0.65;
-    width: label.preferred-width + 32px;
+    width: max(root.least, label.preferred-width + 32px);
     opacity: root.enabled ? 1 : 0.45;
     background: quiet ? (self.down ? Theme.line : self.hot ? Theme.knob.mix(Theme.text, 0.88) : Theme.knob) : self.down ? Theme.accent.darker(0.2) : self.hot ? Theme.accent.mix(Theme.text, 0.82) : Theme.accent;
     label := Label { text: root.text; color: quiet ? Theme.text : Theme.on-accent; font-weight: quiet ? 400 : 600; }

@@ -59,7 +59,7 @@ pub struct Dialog {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum About {
     Info,
-    /// Помощник «Игра сломалась».
+    /// Помощник «Обход мешает игре или программе?».
     Game(super::game::Ask),
     /// Новые стратегии — предложить их проверить.
     News(Vec<String>),
@@ -129,8 +129,8 @@ impl Control {
     /// Окно закрыли: показанный вопрос — это отказ, непоказанные сообщения подождут.
     pub(super) fn drop_dialog(&mut self) {
         if self.helping() {
-            // человек проверяет игру: вопрос подождёт
-            let text = t("Проверьте игру и откройте программу: она ждёт ответа.", "Check the game and open the app: it is waiting for your answer.");
+            // человек проверяет игру или программу: вопрос подождёт
+            let text = t("Проверьте, стало ли лучше, и откройте ZapretGUI: он ждёт ответа.", "Check whether it got better and open ZapretGUI: it is waiting for your answer.");
             return self.notify(Notice::Info, t("Помощник ждёт", "The helper is waiting"), text);
         }
         if self.dialog().is_some() && self.upkeep.dialogs.pop_front().is_some_and(|d| d.about == About::Removed) {
@@ -230,6 +230,9 @@ impl Control {
         if let Some(e) = &r.zapret.error {
             self.log(format!("{}{title}): {e}", t("Ошибка (", "Error (")));
         }
+        if let Some(e) = &r.zapret.not_started {
+            self.log(format!("{}{title}): {}{e}", t("Ошибка (", "Error ("), t("обход не включился обратно: ", "the bypass did not turn back on: ")));
+        }
         match job {
             Job::App(rel) if r.zapret.error.is_none() => {
                 let sum = if rel.sum == Sum::None { t(" (в релизе нет контрольной суммы)", " (no checksum in the release)") } else { t(" (контрольная сумма совпала)", " (checksum verified)") };
@@ -260,7 +263,19 @@ impl Control {
         }
         self.refresh(seen);
         if let Some(e) = r.zapret.error.filter(|_| !r.no_sum) {
-            self.out.push(Effect::Failed(title, e));
+            self.out.push(Effect::Failed(title, e)); // важнее показать, почему не обновилось
+        } else if let Some(e) = r.zapret.not_started {
+            let v = self.z.version();
+            let what = if self.prev_zapret().is_some() {
+                t(
+                    "Попробуйте другую стратегию или верните прошлый zapret: «Настройки» → «Обслуживание».",
+                    "Try another strategy or go back to the previous zapret: Settings → Maintenance.",
+                )
+            } else {
+                t("Попробуйте другую стратегию.", "Try another strategy.")
+            };
+            let text = tf!("Сейчас стоит zapret v{v}, но обход с ним не включился. {what}\n\n{e}", "zapret v{v} is installed now, but the bypass did not turn on with it. {what}\n\n{e}");
+            self.out.push(Effect::NotStarted(t("Включение обхода", "Turning the bypass on").into(), text));
         }
     }
 

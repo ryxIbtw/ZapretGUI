@@ -31,6 +31,17 @@ impl Control {
         let mut v = Vec::new();
         let mut add = |title: String, text: String, button, act| v.push(Step { title, text, button, act });
         let total = self.strategies.len();
+        if self.only_home() {
+            add(
+                t("Похоже на «белые списки»", "It looks like “whitelists”").into(),
+                t(
+                    "При последней проверке открывались только российские сайты. Если так решил провайдер, обход не поможет: попробуйте другой интернет или подождите.",
+                    "At the last check only Russian sites opened. If that's your provider's doing, the bypass can't help: try another connection or wait.",
+                )
+                .into(),
+                "", Act::Nothing,
+            );
+        }
         if tested < total {
             add(
                 t("Проверьте остальные стратегии", "Test the other strategies").into(),

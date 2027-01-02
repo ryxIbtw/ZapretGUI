@@ -3,6 +3,7 @@ use super::*;
 use crate::flow_test::{self, Event, Mode, Outcome};
 use crate::pick::{self, PickResult, Run, levels_for, load_history, rank, save_history};
 use crate::{diag, read_text, tf};
+use std::cmp::Reverse;
 use std::path::PathBuf;
 
 /// Сколько прошлых подборов видно точками в таблице результатов.
@@ -39,7 +40,7 @@ pub struct Setup {
 }
 
 /// Идущий подбор.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct Picking {
     count: usize,
     flowseal: bool,
@@ -50,6 +51,10 @@ pub(super) struct Picking {
     name: String,
     loading: bool,
     cancelled: bool,
+    /// Лучшая из уже проверенных. Тест Flowseal о ней не сообщает.
+    best: Option<PickResult>,
+    /// Человек решил не ждать конца и взять её.
+    take: bool,
     /// Начал планировщик, а не человек.
     scheduled: bool,
 }
@@ -115,8 +120,8 @@ pub fn conclude(z: &Zapret, out: Outcome, prev: &str) -> Picked {
         // первой — та, которую назвал лучшей сам тест Flowseal
         let best = read_text(r).ok().and_then(|s| flow_test::flowseal_best(&s));
         ranked = flow_test::put_first(ranked, best.as_deref());
-        // он считает и Google, и Cloudflare: его лучшая могла не открыть ни YouTube, ни Discord
-        ranked.sort_by_key(|r| !r.works());
+        // он считает и Google, и Cloudflare: его лучшая могла не открыть YouTube или Discord
+        ranked.sort_by_key(|r| (!r.works(), Reverse(r.opened())));
     } else if !ranked.is_empty() {
         let best = ranked.iter().find(|r| r.works()).map(|r| r.name.as_str());
         let vpn = if out.past { None } else { diag::tunnel_vpn() };
@@ -201,10 +206,21 @@ impl Results {
                 s += &tf!("{name} не открылся ни с одной стратегией. ", "{name} didn't open with any strategy. ");
             }
         }
+        // лучшая открывает только одно: сказать, с какой открывается другое
+        if let Some(best) = self.best().filter(|b| b.opened() == 1) {
+            let (has, other) = if best.both()[0] { ("YouTube", "Discord") } else { ("Discord", "YouTube") };
+            if let Some(r) = self.ranked.iter().find(|r| r.opened() == 1 && r.both() != best.both()) {
+                s += &tf!(
+                    "Сразу и YouTube, и Discord не открыла ни одна: «{}» открывает {has}, а «{}» — {other}. ",
+                    "No strategy opened both YouTube and Discord: “{}” opens {has} and “{}” opens {other}. ",
+                    best.name, r.name
+                );
+            }
+        }
         s += match self.mode() {
             _ if self.split() => t(
-                "Лучшая — у которой больше всего успешных проверок. «Всего» — вместе с Google и Cloudflare, они открываются и без обхода. ",
-                "Best = most passed checks. “Total” includes Google and Cloudflare, which open without the bypass too. ",
+                "Лучшая — с которой открываются и YouTube, и Discord, а среди таких — у которой больше успешных проверок. «Всего» — вместе с Google и Cloudflare, они открываются и без обхода. ",
+                "Best = opens both YouTube and Discord, then most passed checks. “Total” includes Google and Cloudflare, which open without the bypass too. ",
             ),
             "dpi" => t(
                 "«Обрыв» — сервер принял данные и замолчал: признак блокировки на 16–20 КБ. ",
@@ -508,7 +524,7 @@ impl Control {
     pub(super) fn begin_pick(&mut self, list: Vec<String>, mode: Mode, flowseal: bool, past: bool, scheduled: bool) {
         self.begin(Op::Pick(Picking {
             count: list.len(), flowseal, was_active: self.is_active(), prev: self.selected.clone(),
-            done: 0, name: String::new(), loading: false, cancelled: false, scheduled,
+            done: 0, name: String::new(), loading: false, cancelled: false, best: None, take: false, scheduled,
         }));
         self.out.push(Effect::Pick { list, mode, flowseal, past, prev: self.selected.clone() });
     }
@@ -531,6 +547,11 @@ impl Control {
         match e {
             Event::LoadingServers => p.loading = true,
             Event::Testing(i, name) => (p.loading, p.done, p.name) = (false, i, name),
+            Event::Tested(r) if r.works() => {
+                let both: Vec<PickResult> = p.best.take().into_iter().chain([r]).collect();
+                p.best = rank(&both, None).into_iter().next();
+            }
+            Event::Tested(_) => {}
             Event::FlowsealStarted(n) => p.done = n.saturating_sub(1),
             Event::NotStarted(name, why) => {
                 self.log(format!("{}{name}{}{why}", t("Подбор: «", "Test: “"), t("» не запустилась — ", "” did not start — ")));
@@ -547,8 +568,23 @@ impl Control {
         }
     }
 
+    /// Рабочая стратегия уже нашлась, и её можно взять, не дожидаясь конца.
+    pub fn can_take(&self) -> bool {
+        self.picking().is_some_and(|p| !p.cancelled && p.best.is_some())
+    }
+
+    /// Остановить подбор и включить лучшую из проверенных.
+    pub fn take_best(&mut self) {
+        if self.can_take() && let Some(Op::Pick(p)) = &mut self.op {
+            p.take = true;
+            self.cancel_pick();
+        }
+    }
+
     pub(super) fn pick_headline(p: &Picking) -> Headline {
-        let title = if p.cancelled {
+        let title = if p.take {
+            t("Включаю лучшую…", "Turning on the best…").into()
+        } else if p.cancelled {
             t("Останавливаю подбор…", "Stopping the test…").into()
         } else if p.loading {
             t("Загружаю список серверов…", "Loading the server list…").into()
@@ -557,6 +593,8 @@ impl Control {
         };
         let sub = if p.flowseal {
             t("идёт в окне теста Flowseal, не закрывайте его", "running in the Flowseal window, don't close it").into()
+        } else if let Some(b) = &p.best {
+            tf!("{}\nпока лучшая: {} — {}", "{}\nbest so far: {} — {}", p.name, b.name, b.score())
         } else {
             p.name.clone()
         };
@@ -575,7 +613,7 @@ impl Control {
         }
         let partial = run.cancelled || r.error.is_some();
         let past = load_history(&self.history());
-        if !partial && !r.ranked.is_empty() {
+        if (!partial || run.take) && !r.ranked.is_empty() {
             let run = Run { when: pick::when_text(now), results: r.ranked.clone() };
             if let Err(e) = save_history(&self.history(), run) {
                 self.say(format!("{}{e}", t("История подборов не записалась: ", "The test history was not saved: ")), true);
@@ -599,6 +637,9 @@ impl Control {
                 "Подбор: похоже, проверки шли через VPN (пинг 0 мс до YouTube и Google) — результат может быть неверным",
                 "Test: checks seem to have gone through a VPN (0 ms ping to YouTube and Google) — the result may be wrong",
             ));
+        }
+        if let Some(b) = run.best.filter(|b| run.take && self.strategies.contains(&b.name)) {
+            return self.apply(b.name);
         }
         if run.scheduled {
             return self.scheduled_done(&r.ranked, !partial && !r.via_vpn, run.was_active, run.prev);
@@ -702,9 +743,13 @@ impl Control {
     pub fn apply_result(&mut self) {
         let Some(name) = self.results.as_ref().and_then(|r| r.chosen.clone()) else { return };
         self.results = None;
-        if self.busy() {
-            return;
+        if !self.busy() {
+            self.apply(name);
         }
+    }
+
+    /// Включить стратегию, выбранную по итогам подбора.
+    fn apply(&mut self, name: String) {
         if name != self.selected {
             let old = std::mem::replace(&mut self.selected, name.clone());
             self.save("PrevStrategy", &old);

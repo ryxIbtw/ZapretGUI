@@ -460,6 +460,8 @@ pub struct Updated {
     pub moved: Vec<String>,
     /// Обход снова включён: стратегия и процесс (None у службы).
     pub started: Option<(String, Option<u32>)>,
+    /// Обход не включился обратно — почему. Файлы при этом могли обновиться.
+    pub not_started: Option<String>,
 }
 
 /// Обновляет скачанным: выключить обход, заменить файлы, включить обратно. on — что работало до этого.
@@ -483,7 +485,7 @@ pub fn run(
         }
         match start(&name, service) {
             Ok(pid) => out.started = Some((name, pid)),
-            Err(e) => drop(out.error.get_or_insert(e)), // важнее показать, почему не обновилось
+            Err(e) => out.not_started = Some(e),
         }
     }
     out

@@ -76,7 +76,10 @@ pub enum Kind {
 }
 
 const ERRORS: [&str; 7] = ["ошибк", "error", "не удалось", "failed", "could not", "не помог", "didn't help"];
-const PROBLEMS: [&str; 10] = ["завершился", "exited", "сбой", "problem", "не открыва", "doesn't open", "2/3", "1/3", "0/3", "проблем"];
+const PROBLEMS: [&str; 14] = [
+    "завершился", "exited", "сбой", "problem", "не открыва", "doesn't open", "2/3", "1/3", "0/3", "проблем",
+    "нет интернета", "no internet", "только российские", "only russian",
+];
 const GOOD: [&str; 7] = ["обход включён", "bypass on", "снова работает", "works again", "заработало", "обновлён", "updated"];
 
 pub fn kind(line: &str) -> Kind {

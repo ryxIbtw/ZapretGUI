@@ -50,7 +50,7 @@ component SideStatus inherits Rectangle {
     touch := TouchArea { mouse-cursor: pointer; }
     Rectangle { drop-shadow-blur: 10px; drop-shadow-color: Home.on || Home.busy ? Theme.neon(self.background, 0.8) : transparent; animate background { duration: Theme.calm; } x: small ? (parent.width - 10px) / 2 : 12px; y: small ? 17px : 15px; width: 10px; height: 10px; border-radius: 5px; background: Home.busy ? Theme.warn : Home.on ? Home.tone(Home.title-tone) : Theme.dim; }
     head := Label { visible: !small; x: 30px; y: 10px; height: 20px + more; width: parent.width - 38px; text: Home.title; font-size: 13px; font-weight: 600; wrap: word-wrap; }
-    sub := Label { visible: !small; x: 30px; y: 30px + more; height: 18px; width: parent.width - 38px; text: picking ? Home.subtitle : Home.on && !Home.busy ? Home.strategy : ""; font-size: 12px; color: Theme.muted; }
+    sub := Label { visible: !small; x: 30px; y: 30px + more; height: 18px; width: parent.width - 38px; text: picking ? Home.testing : Home.on && !Home.busy ? Home.strategy : ""; font-size: 12px; color: Theme.muted; }
     if picking && !small : Rectangle {
         x: 12px; y: 54px + more; width: parent.width - 24px; height: 4px; border-radius: 2px; background: Theme.knob;
         Rectangle {
@@ -205,7 +205,7 @@ export component Flyout inherits Window {
         Link { x: parent.width - self.width - 16px; y: 13px; text: L.t("Открыть", "Open"); clicked => { root.open(); } }
         Power { y: 46px; size: 104px; clicked => { Home.power(); } }
         Label { y: 158px; height: 26px; width: parent.width - 28px; text: Home.title; font-size: 18px; font-weight: 600; color: Home.tone(Home.title-tone); horizontal-alignment: center; }
-        Label { y: 184px; height: 50px; width: parent.width - 28px; text: Home.subtitle; font-size: 13px; color: Theme.muted; wrap: word-wrap; horizontal-alignment: center; vertical-alignment: top; }
+        Label { y: 184px; height: 50px; width: parent.width - 28px; text: Home.progress >= 0 ? Home.testing : Home.subtitle; font-size: 13px; color: Theme.muted; wrap: word-wrap; horizontal-alignment: center; vertical-alignment: top; }
         HorizontalLayout {
             x: 14px; y: 240px; width: parent.width - 28px; height: 66px; spacing: 10px;
             for s in Home.sites : SiteCard { horizontal-stretch: 1; preferred-width: 0; site: s; clicked => { Home.check(); } }

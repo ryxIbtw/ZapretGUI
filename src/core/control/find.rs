@@ -11,7 +11,7 @@ pub enum Go {
     Setting(usize, bool),
     List(EditKind),
     Strategy(String),
-    /// Помощник «Игра сломалась».
+    /// Помощник «Обход мешает игре или программе?».
     GameHelp,
 }
 
@@ -62,8 +62,10 @@ impl Control {
         for (i, (name, more)) in PAGES.iter().enumerate() {
             look(name.get(), more, t("Страница", "Page").into(), Go::Page(i));
         }
-        let help = t("Помощник: что ей мешает", "Helper: what gets in its way");
-        look(t("Игра сломалась из-за обхода?", "Did the bypass break a game?"), "лагает не запускается античит game lag anticheat", help.into(), Go::GameHelp);
+        let help = t("Помощник: найдёт, что именно мешает", "Helper: finds what exactly is to blame");
+        let more = "игра сломалась лагает не запускается античит приложение медленно тормозит загрузка скачивается сайт \
+                    broken lag anticheat slow download site";
+        look(t("Обход мешает игре или программе?", "Does the bypass get in the way of a game or an app?"), more, help.into(), Go::GameHelp);
         for tile in self.tiles() {
             look(tile.name(), "", PAGES[0].0.get().into(), Go::Page(0));
         }

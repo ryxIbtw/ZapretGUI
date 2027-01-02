@@ -417,6 +417,8 @@ struct Adapter {
     gateway: Option<Ipv4Addr>,
     ipv4: Option<Ipv4Addr>,
     dns: Vec<Ipv4Addr>,
+    /// Номер подключения в Windows.
+    index: u32,
     /// Чем меньше, тем охотнее Windows пользуется этим подключением.
     metric: u32,
     kind: u32,
@@ -499,6 +501,7 @@ fn adapters() -> Vec<Adapter> {
                 gateway,
                 ipv4,
                 dns,
+                index: unsafe { a.Anonymous1.Anonymous.IfIndex },
                 metric: a.Ipv4Metric,
                 kind: a.IfType,
             });
@@ -535,6 +538,22 @@ pub fn looks_like_tunnel(text: &str) -> bool {
 pub fn tunnel_vpn() -> Option<String> {
     let found = adapters().into_iter().find(|a| !a.loopback && a.is_tunnel());
     found.map(|a| a.description).or_else(|| Some(format!("{}{})", t("подставные адреса (", "fake addresses ("), fake_ip()?)))
+}
+
+/// Windows ведёт YouTube или Discord через VPN. Одного включённого VPN мало: рабочий, например, бывает только для
+/// адресов своей компании.
+pub fn through_vpn() -> Option<String> {
+    let tunnels: Vec<Adapter> = adapters().into_iter().filter(|a| !a.loopback && a.is_tunnel()).collect();
+    if tunnels.is_empty() {
+        return None;
+    }
+    let road = |host: &str| {
+        let ip = ipv4_of(host)?.into_iter().next()?;
+        let mut index = 0;
+        (unsafe { GetBestInterface(u32::from_ne_bytes(ip.octets()), &mut index) } == 0).then_some(index)
+    };
+    let used: Vec<u32> = ["www.youtube.com", "discord.com"].into_iter().filter_map(road).collect();
+    tunnels.into_iter().find(|a| used.contains(&a.index)).map(|a| a.description)
 }
 
 /// VPN выдаёт подставные адреса (198.18.0.0/15, так делают Clash, FlClashX, sing-box…). DNS общий для всех программ,

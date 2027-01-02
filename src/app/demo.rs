@@ -48,10 +48,18 @@ pub fn check(own: &[String], _: impl FnOnce(&str) + Send + 'static) -> Sites {
     if on.is_some() && std::env::var_os("ZG_NO_NET").is_some() {
         return Sites { ms: vec![None; 6], net: false, own: own.iter().map(|_| None).collect(), past: past(), ..Default::default() };
     }
+    if only_home() {
+        return Sites { ms: vec![None; 6], home: true, own: own.iter().map(|_| None).collect(), past: past(), ..Default::default() };
+    }
     let yt = on.as_ref().is_some_and(|(s, _)| !s.contains("ALT2"));
     let r = |ok: bool, ms| ok.then_some(ms);
     let ms = vec![r(yt, 124), r(true, 96), r(yt && !on.as_ref().is_some_and(|(s, _)| s.contains("EXP")), 141), r(on.is_some(), 88), r(on.is_some(), 102), r(on.is_some(), 79)];
-    Sites { ms, net: true, own: own.iter().map(|_| Some(210)).collect(), past: past(), ..Default::default() }
+    Sites { ms, net: true, own: own.iter().map(|_| Some(210)).collect(), past: past(), tun: std::env::var("ZG_VIA_VPN").ok(), ..Default::default() }
+}
+
+/// Открываются только российские сайты, с обходом и без него.
+fn only_home() -> bool {
+    std::env::var_os("ZG_ONLY_HOME").is_some()
 }
 
 /// Показать, как программа выглядит при VPN, мимо которого идут проверки.
@@ -165,7 +173,7 @@ pub fn probe_off(z: &Zapret, url: Option<&str>, strategy: &str, service: bool) -
         std::thread::sleep(Duration::from_millis(900));
         let on = ON.lock().unwrap().is_some();
         let url = url.unwrap_or("broken");
-        (!url.contains("block") && !(on && url.contains("broken"))).then_some(137)
+        (!only_home() && !url.contains("block") && !(on && url.contains("broken"))).then_some(137)
     };
     control::probe_off(stop, || start(z, strategy, service), probe, Duration::from_millis(300))
 }
@@ -222,7 +230,7 @@ pub fn job(_: &Zapret, job: Job, _: update::Cancel) -> JobDone {
                 *ON.lock().unwrap() = Some((name.clone(), service));
                 (name, Some(1))
             });
-            JobDone { zapret: Updated { error: None, moved: vec!["моя старая".into()], started }, ..Default::default() }
+            JobDone { zapret: Updated { error: None, moved: vec!["моя старая".into()], started, ..Default::default() }, ..Default::default() }
         }
         Job::Restore(blind) => JobDone { no_sum: !blind, ..Default::default() },
         Job::Remove => {

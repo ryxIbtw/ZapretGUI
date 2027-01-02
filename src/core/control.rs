@@ -136,8 +136,12 @@ pub struct Sites {
     pub fails: String,
     /// Интернет вообще есть.
     pub net: bool,
+    /// Из обычных сайтов открываются только российские: похоже на «белые списки». net тогда false — обход тут ни при чём.
+    pub home: bool,
     /// VPN выдаёт подставные адреса: проверка шла через него.
     pub fake: Option<String>,
+    /// Проверка шла через этот VPN: мимо него не вышло или нельзя. Адреса он не подменяет.
+    pub tun: Option<String>,
     /// VPN включён, но проверка прошла мимо него.
     pub past: bool,
     /// Свои сервисы в том же порядке, что `own_services`.
@@ -148,10 +152,15 @@ pub struct Sites {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum NetTry {
     No,
+    /// Предложение закрыли. Пока ничего не переключили и интернет не вернулся, второй раз не предлагать.
+    Closed,
     Going,
-    /// Ответ на экране: пока ничего не переключили и интернет не вернулся, второй раз не предлагать.
-    Told,
+    /// Ответ получен: мешает ли обход. Второй раз не предлагать, пока всё по-прежнему.
+    Told(bool),
 }
+
+/// Зарубежный сайт, который никто не блокирует.
+const ABROAD: &str = "http://www.msftconnecttest.com/connecttest.txt";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum OnFail {
@@ -164,7 +173,7 @@ enum OnFail {
     StillOff,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 enum Op {
     Start { name: String, service: bool, text: &'static str, fail: OnFail },
     Stop,
@@ -280,6 +289,8 @@ pub struct Control {
     /// Сколько проверок подряд нет интернета.
     no_net: u32,
     net_try: NetTry,
+    /// Об этом обрыве интернета уже сказано уведомлением.
+    net_told: bool,
     pause: Option<(Dt, String)>,
     program_seen: bool,
     by_program: bool,
@@ -287,7 +298,7 @@ pub struct Control {
     banners: BTreeMap<u8, Banner>,
     /// Выбранная стратегия, которой больше нет в папке zapret.
     lost: Option<String>,
-    /// Идёт проверка «Игра сломалась».
+    /// Идёт проверка «Обход мешает игре или программе?».
     help: Option<game::GameHelp>,
     /// Растёт с каждой записью в журнал.
     pub journal_len: u32,
@@ -338,7 +349,7 @@ impl Control {
             op: None, running: false, service: false, active: None, guard: RestartGuard::default(),
             checking: false, epoch: 0, check_epoch: 0, last_epoch: 0, check_at: None, last: None, sig: SteadyValue::default(), vpn: None, past: false,
             just_started: false, offer_due: false, notified: false, bad_streak: 0, tried: Vec::new(), gave_up: None, own_bad: BTreeMap::new(),
-            no_net: 0, net_try: NetTry::No,
+            no_net: 0, net_try: NetTry::No, net_told: false,
             pause: None, program_seen: false, by_program: false, weekly_at: None, banners: BTreeMap::new(), lost, help: None, journal_len: 0, pages_rev: 0,
             setup: None, results: None, unseen_pick: false, steps: None,
             editor: None, prompt: None, site_check: None, fetching: false, ipset_at: None,
@@ -532,8 +543,16 @@ impl Control {
         let stopped = t("Обход остановился", "Bypass stopped");
         if !self.watchdog() {
             self.guard.expected = false;
-            self.log(t("winws завершился (сторож выключен, перезапуска нет)", "winws exited (watchdog off, no restart)"));
-            return self.notify(Notice::Warning, stopped, t("winws завершился", "winws has exited"));
+            let (line, text) = if self.service {
+                (
+                    t("winws завершился (сторож выключен, но службу может поднять сама Windows)", "winws exited (watchdog off, but Windows may restart the service)"),
+                    t("winws завершился. Службу может поднять сама Windows", "winws has exited. Windows may restart the service"),
+                )
+            } else {
+                (t("winws завершился (сторож выключен, перезапуска нет)", "winws exited (watchdog off, no restart)"), t("winws завершился", "winws has exited"))
+            };
+            self.log(line);
+            return self.notify(Notice::Warning, stopped, text);
         }
         match self.guard.next(now) {
             WatchStep::None => {}
@@ -810,7 +829,15 @@ impl Control {
             return;
         }
         let was_ok = self.sites_ok();
-        self.sync_vpn(s.fake.as_deref(), s.past);
+        // человек сказал, что ZapretGUI у этого VPN в исключениях, — тогда проверка шла не через него
+        let tun = s.net && s.tun.as_ref().is_some_and(|v| *v != self.prefs.get_or("TunAccepted", ""));
+        let via = match &s.fake {
+            Some(fake) => Some(format!("{}{fake}", t("подмена адресов: ", "fake addresses: "))),
+            None if !tun => None,
+            None if self.checks_past_vpn() => Some(t("мимо него проверить не вышло", "could not check past it").into()),
+            None => Some(t("проверка мимо VPN выключена в настройках", "checking past the VPN is off in Settings").into()),
+        };
+        self.sync_vpn(via.as_deref(), s.past);
         let ok = |r: &[Option<u32>]| r.iter().flatten().count() as i32;
         let (yt, dc) = s.ms.split_at(YOUTUBE.min(s.ms.len()));
         let own = self.own_services();
@@ -824,24 +851,29 @@ impl Control {
             strategy: if on { self.active.as_ref().unwrap_or(&self.selected).clone() } else { String::new() },
             yt: ok(yt), yt_max: YOUTUBE as i32, dc: ok(dc), dc_max: DISCORD as i32,
             yt_ms: average(yt).map_or(-1, |v| v as i32), dc_ms: average(dc).map_or(-1, |v| v as i32),
-            net: s.net, extra: extra.collect::<Vec<_>>().join(","), fails: s.fails.clone(), vpn: s.fake.is_some(),
+            net: s.net, extra: extra.collect::<Vec<_>>().join(","), fails: s.fails.clone(), vpn: via.is_some(),
         };
         let keep = self.stats_keep();
         if let Err(e) = self.stats.add(&rec, keep) {
             self.say(format!("{}{e}", t("Статистика не записалась: ", "Statistics were not saved: ")), true);
         }
-        let (net, vpn) = (s.net, s.fake.is_some());
+        let (net, home, vpn) = (s.net, s.home, via.is_some());
+        self.net_told &= !net;
         self.last = Some((now, s, urls()));
         self.last_epoch = self.epoch;
         self.own_alerts(net && !vpn);
         if vpn {
             self.sig.reset(); // через VPN — в журнал не пишем: это не про обход
         } else {
-            let sig = format!("YouTube {}/{YOUTUBE}, Discord {}/{DISCORD}", rec.yt, rec.dc);
+            let sig = match (net, home) {
+                (true, _) => format!("{}YouTube {}/{YOUTUBE}, Discord {}/{DISCORD}", t("Доступность: ", "Availability: "), rec.yt, rec.dc),
+                (_, true) => t("Открываются только российские сайты", "Only Russian sites open").into(),
+                _ => NO_NET.get().into(),
+            };
             // одиночные скачки 3/3 → 2/3 → 3/3 не пишем: они вытесняли из журнала важное
             if self.sig.changed(&sig) {
                 let tail = if self.running { "" } else { t(" (обход выключен)", " (bypass off)") };
-                self.log(format!("{}{sig}{tail}", t("Доступность: ", "Availability: ")));
+                self.log(sig + tail);
             }
         }
         if self.running && was_ok && !self.sites_ok() && net && !vpn {
@@ -960,11 +992,34 @@ impl Control {
         if self.net_try != NetTry::No || !self.known_bypass() || self.helping() || !just_started && self.no_net < 2 {
             return;
         }
-        let text = t(
-            "Нет интернета. Программа может на несколько секунд выключить обход и проверить, не он ли мешает",
-            "No internet. The app can turn the bypass off for a few seconds and check whether it is to blame",
-        );
+        let home = self.only_home();
+        let text = if home {
+            t(
+                "Открываются только российские сайты. Программа может на несколько секунд выключить обход и проверить, не он ли мешает",
+                "Only Russian sites open. The app can turn the bypass off for a few seconds and check whether it is to blame",
+            )
+        } else {
+            t(
+                "Нет интернета. Программа может на несколько секунд выключить обход и проверить, не он ли мешает",
+                "No internet. The app can turn the bypass off for a few seconds and check whether it is to blame",
+            )
+        };
         self.banner(NET, text, Some(BannerAction::TryOff), Tone::Warn);
+        // сразу после включения компьютера сеть появляется не за одну проверку. С VPN у человека всё может открываться
+        if self.no_net >= 3 && !self.net_told && !self.window && !self.past && self.notify_on() {
+            self.net_told = true;
+            let title = if home {
+                t("Открываются только российские сайты", "Only Russian sites open")
+            } else {
+                t("Обход включён, а интернета нет", "The bypass is on, but there is no internet")
+            };
+            self.notify(Notice::Warning, title, t("Откройте программу: она проверит, не обход ли мешает", "Open the app: it can check whether the bypass is to blame"));
+        }
+    }
+
+    /// Последняя проверка: из обычных сайтов открылись только российские.
+    fn only_home(&self) -> bool {
+        self.last.as_ref().is_some_and(|(_, s, _)| s.home)
     }
 
     /// Интернет появился или обход переключили: прежний ответ больше не про них.
@@ -983,8 +1038,13 @@ impl Control {
         if self.busy() || self.help_first() || !self.known_bypass() {
             return;
         }
-        self.log(t("Нет интернета: обход ненадолго выключается для проверки", "No internet: the bypass turns off briefly for a check"));
-        self.begin_off(None);
+        let home = self.only_home();
+        self.log(if home {
+            t("Открываются только российские сайты: обход ненадолго выключается для проверки", "Only Russian sites open: the bypass turns off briefly for a check")
+        } else {
+            t("Нет интернета: обход ненадолго выключается для проверки", "No internet: the bypass turns off briefly for a check")
+        });
+        self.begin_off(home.then(|| ABROAD.into()));
         self.net_try = NetTry::Going;
     }
 
@@ -998,15 +1058,34 @@ impl Control {
     }
 
     fn net_tried(&mut self, p: &OffProbe, error: Option<String>) {
-        self.net_try = NetTry::Told;
-        if let Some(e) = error.filter(|_| self.running) {
-            return self.say(format!("{}{e}", t("Проверить без обхода не вышло: ", "Could not check without the bypass: ")), true);
+        let home = self.only_home();
+        if let Some(e) = error {
+            // сравнить не с чем: пусть программа предложит проверить ещё раз
+            self.net_try = NetTry::No;
+            if self.running {
+                return self.say(format!("{}{e}", t("Проверить без обхода не вышло: ", "Could not check without the bypass: ")), true);
+            }
+            let text = if p.ms.is_some() {
+                t(
+                    "Без обхода сайты открываются, но обратно он не включился, поэтому неясно, он ли мешал",
+                    "Sites open without the bypass, but it did not turn back on, so it is unclear whether it was to blame",
+                )
+            } else {
+                t("Без обхода сайты тоже не открываются, но обратно он не включился", "Sites don't open without the bypass either, but it did not turn back on")
+            };
+            self.log(text);
+            return self.say(text, true);
         }
+        self.net_try = NetTry::Told(p.ms.is_some());
         let any = self.z.ipset_mode() == Ipset::Any;
         let (text, action) = match (p.ms, p.again) {
             (Some(_), Some(_)) => {
                 self.net_back();
-                let text = t("Интернет снова есть и с обходом: это был случайный сбой", "The internet is back, with the bypass too: it was a one-off");
+                let text = if home {
+                    t("Зарубежные сайты снова открываются и с обходом: это был случайный сбой", "Foreign sites open again, with the bypass too: it was a one-off")
+                } else {
+                    t("Интернет снова есть и с обходом: это был случайный сбой", "The internet is back, with the bypass too: it was a one-off")
+                };
                 self.log(text);
                 return self.say(text, false);
             }
@@ -1017,6 +1096,10 @@ impl Control {
             (Some(_), None) => (
                 t("Похоже, интернету мешает обход: без него сайты открываются. Нужна другая стратегия", "The bypass seems to block the internet: sites open without it. You need another strategy"),
                 Some(BannerAction::Pick),
+            ),
+            (None, _) if home => (
+                t("Без обхода зарубежные сайты тоже не открываются. Похоже, провайдер оставил только российские («белые списки»): обход тут не поможет. Попробуйте другой интернет или подождите", "Foreign sites don't open without the bypass either. It looks like your provider allows only Russian ones (“whitelists”): the bypass can't help. Try another connection or wait"),
+                None,
             ),
             (None, _) => (
                 t("Без обхода интернета тоже нет, значит, дело не в нём. Проверьте подключение или перезагрузите роутер", "There is no internet without the bypass either, so it is not to blame. Check the connection or restart the router"),
@@ -1094,13 +1177,14 @@ impl Control {
     }
 
     /// Строка о VPN появляется, когда он включился, и убирается, когда выключился. В журнал — только при смене.
-    fn sync_vpn(&mut self, fake: Option<&str>, past: bool) {
+    /// via — почему проверка шла через него.
+    fn sync_vpn(&mut self, via: Option<&str>, past: bool) {
         let known = self.prefs.flag("VpnFake", false);
         let was = std::mem::replace(&mut self.past, past);
         if past && (!was || known) {
             self.log(t("Включён VPN: сайты проверяются мимо него", "A VPN is on: the sites are checked past it"));
         }
-        match fake {
+        match via {
             None => {
                 self.vpn = None;
                 self.banners.remove(&VPN);
@@ -1108,18 +1192,18 @@ impl Control {
                     self.save("VpnFake", "0");
                     if !past {
                         self.log(t(
-                            "Проверки снова идут напрямую (VPN с подменой адресов выключен)",
-                            "Checks go directly again (the fake-address VPN is off)",
+                            "Проверки снова идут напрямую, а не через VPN",
+                            "Checks go directly again, not through a VPN",
                         ));
                     }
                 }
             }
             Some(_) if self.vpn.is_some() => {}
-            Some(fake) => {
-                self.vpn = Some(fake.into());
+            Some(via) => {
+                self.vpn = Some(via.into());
                 if !known {
                     self.save("VpnFake", "1");
-                    self.log(format!("{}{fake})", t("Проверки идут через VPN (подмена адресов: ", "Checks go through a VPN (fake addresses: ")));
+                    self.log(format!("{}{via})", t("Проверки идут через VPN (", "Checks go through a VPN (")));
                 }
                 self.banner(
                     VPN,
@@ -1150,9 +1234,13 @@ impl Control {
     }
 
     pub fn close_banner(&mut self) {
-        if self.banners.pop_first().is_some_and(|(k, _)| k == LOST) {
-            let name = self.lost.clone().unwrap_or_default();
-            self.save("LostStrategy", &name); // больше не напоминать
+        match self.banners.pop_first() {
+            Some((LOST, _)) => {
+                let name = self.lost.clone().unwrap_or_default();
+                self.save("LostStrategy", &name); // больше не напоминать
+            }
+            Some((NET, _)) if self.net_try == NetTry::No => self.net_try = NetTry::Closed,
+            _ => {}
         }
     }
 
@@ -1307,11 +1395,16 @@ impl Control {
             return h(on, t("проверяю YouTube и Discord…", "checking YouTube and Discord…"), Tone::Accent);
         };
         if !sites.net {
-            return h(
-                t("Нет интернета", "No internet"),
-                t("не открывается ни один сайт — проверьте подключение", "no site opens — check your connection"),
-                Tone::Warn,
-            );
+            let sub = match self.net_try {
+                NetTry::Told(true) if self.simple() => t("похоже, мешает обход — выключите его", "the bypass seems to be to blame — turn it off"),
+                NetTry::Told(true) if self.z.ipset_mode() == Ipset::Any => t("похоже, мешает обход — выключите IPSet", "the bypass seems to be to blame — turn IPSet off"),
+                NetTry::Told(true) => t("похоже, мешает обход — выберите другую стратегию", "the bypass seems to be to blame — choose another strategy"),
+                NetTry::Told(false) if sites.home => t("похоже на «белые списки» провайдера — обход тут не поможет", "looks like your provider's “whitelists” — the bypass can't help"),
+                _ if sites.home => t("зарубежные не открываются — похоже на «белые списки» провайдера", "foreign ones don't — looks like your provider's “whitelists”"),
+                NetTry::Told(false) => t("обход ни при чём — проверьте подключение или роутер", "not because of the bypass — check the connection or the router"),
+                _ => t("не открывается ни один сайт — проверьте подключение", "no site opens — check your connection"),
+            };
+            return h(if sites.home { ONLY_HOME.get() } else { NO_NET.get() }, &format!("{sub}{past}"), Tone::Warn);
         }
         if self.vpn.is_some() {
             return h(
@@ -1374,6 +1467,7 @@ impl Control {
         }
         let (state, known) = match self.fresh() {
             None => (t("включён, проверяю сайты", "on, checking the sites"), false),
+            Some(s) if s.home => (t("только российские сайты", "only Russian sites"), false),
             Some(s) if !s.net => (t("нет интернета", "no internet"), false),
             Some(_) if self.vpn.is_some() => (t("включён, проверки идут через VPN", "on, checks go through a VPN"), false),
             Some(_) if self.trouble() => (t("сбой", "problem"), true),
@@ -1512,6 +1606,8 @@ impl Text {
     }
 }
 const STOPPING: Text = Text("Остановка…", "Stopping…");
+const NO_NET: Text = Text("Нет интернета", "No internet");
+const ONLY_HOME: Text = Text("Только российские сайты", "Only Russian sites");
 const VIDEO_DOWN: Text = Text("Видео YouTube не грузится", "YouTube videos don't load");
 
 fn game_label(m: GameMode) -> &'static str {

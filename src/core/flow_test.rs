@@ -520,11 +520,13 @@ pub fn restore_ipset(z: &Zapret) {
 // ---------- подбор ----------
 
 /// Что происходит во время подбора — для окна и журнала.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     LoadingServers,
     /// Проверяется стратегия с этим номером (с нуля).
     Testing(usize, String),
+    /// Что вышло у проверенной.
+    Tested(PickResult),
     NotStarted(String, String),
     /// Тест Flowseal запустил столько стратегий.
     FlowsealStarted(usize),
@@ -610,6 +612,7 @@ pub fn pick_with(
         if cancelled() {
             break; // недопроверенную не показываем
         }
+        on(Event::Tested(r.clone()));
         out.results.push(r);
     }
     (bypass.stop)();
